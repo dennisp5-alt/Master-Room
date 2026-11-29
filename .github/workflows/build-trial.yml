@@ -37,7 +37,11 @@ jobs:
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -14 | tee memory.txt
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -10 | tee -a memory.txt
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -14 stems | tee -a memory.txt
-          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 3
+          # The phone's length limit on a 512 MB large heap (5:19 at 48 kHz, 2:39 at 96 kHz) must
+          # master in what is left after the 48 MB kept for the screens.
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=319 -cp build/host MemoryCheck -14 | tee -a memory.txt
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=96000 -Dseconds=159 -cp build/host MemoryCheck -14 | tee -a memory.txt
+          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 5
       - name: Stability checks (WAV files, working copies, saved sessions)
         run: |
           javac -nowarn -encoding UTF-8 -cp build/host -d build/host tools/check/WavChecks.java app/src/main/java/com/dennis/masterroom/ui/RoundStore.java tools/check/com/dennis/masterroom/ui/SessionChecks.java

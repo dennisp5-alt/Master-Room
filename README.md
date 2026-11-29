@@ -41,6 +41,32 @@ Tuning still to be done by ear: the built-in tone curve, colour amounts, take se
 much of the peak work the clipper should take (set on Brand New Boots: up to 2 dB of the ordinary
 peak level, 2.5 dB on Punch).
 
+## Stability checks (Android 0.8.2)
+
+- `tools/check/WavChecks.java`: every valid WAV format (8/16/24/32-bit PCM, 32/64-bit float,
+  plain and extensible, mono and stereo, 44.1 to 192 kHz) decodes exactly. Damaged files are
+  refused with a reason and without a big allocation (run under `-Xmx64m`): cut short, false
+  chunk sizes, huge declared sizes, bad or extended headers, unsupported formats, more than two
+  channels, and data before the format chunk.
+- `tools/check/.../WorkFileChecks.java`: every session has its own working copy, no session deletes
+  another's, and stopping or failing leaves nothing behind.
+- `tools/check/.../ui/SessionChecks.java`: old saved sessions load. One bad take never loses the
+  others. Damaged or half-written files fall back to the last good copy.
+- `tools/check/.../AudioIntegrity.java`: masters the same material with Clean, Warm and Punch at
+  every target, and hashes every master and delivered file. CI runs it against main's engine in
+  the same job, and any difference fails the build.
+- `app/src/androidTest/.../ui/StabilityTest.java` runs on the emulator. It covers decoding WAV,
+  MP3, AAC and Opus, AAC compared with the previous code, saves that fail partway, a player
+  stress test, and a service stopped before it starts. `RestoreTest` runs after a force-stop
+  (process death), and again with a damaged session.
+
+Phone length limit: memory for mastering grows with the song's length in frames. A 3:44 song
+at 48 kHz (10.75M frames) masters in a 300 MB heap. The phone allows 33,000 frames per MB of its
+large heap, after keeping 48 MB back for the screens. On a 512 MB large heap (Galaxy S23 Ultra)
+that is 15.3M frames: 5:19 at 48 kHz, 5:47 at 44.1 kHz, or 2:39 at 96 kHz. CI checks a song of
+exactly that length in 464 MB. A longer file is refused when it is opened, and the message says
+the limit. The limit is never below 4:30 at 48 kHz.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`
