@@ -54,8 +54,12 @@ public class RestoreTest {
         new File(store.getPath() + ".bak").delete();
 
         Activity a = launch();
-        assertTrue("it says what could not come back", waitFor(a, "could not be brought back", 10000));
         assertTrue("the remaining masters still come back", waitFor(a, "LEVEL MATCH", 30000));
+        assertTrue("an undamaged take is there", waitFor(a, "Punch", 5000));
+        // The status line is on the session screen.
+        ins.runOnMainSync(() -> click(a.getWindow().getDecorView(), "Back"));
+        assertTrue("it says what could not come back", waitFor(a, "2 takes could not be brought back", 10000));
+        assertTrue("it says the song file has gone", waitFor(a, "no longer reachable", 2000));
         a.finish();
     }
 
@@ -73,6 +77,18 @@ public class RestoreTest {
             ins.runOnMainSync(() -> found[0] = has(a.getWindow().getDecorView(), text));
             if (found[0]) return true;
             SystemClock.sleep(250);
+        }
+        return false;
+    }
+
+    private static boolean click(View v, String text) {
+        if (v.getVisibility() != View.VISIBLE) return false;
+        boolean named = (v instanceof TextView && ((TextView) v).getText().toString().equals(text))
+                || (v.getContentDescription() != null && text.contentEquals(v.getContentDescription()));
+        if (named && v.isClickable()) return v.performClick();
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) if (click(g.getChildAt(i), text)) return true;
         }
         return false;
     }

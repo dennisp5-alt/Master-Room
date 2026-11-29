@@ -17,10 +17,10 @@ import java.util.Locale;
 final class Limits {
     private Limits() {}
 
-    /** Frames per MB of heap that mastering needs, measured, with 20% margin (see README). */
-    static final double FRAMES_PER_MB = 36000;
+    /** Frames per MB of heap: 224 s at 48 kHz (10.75M frames) masters in 300 MB, about 35,800 per MB; 8% kept back. */
+    static final double FRAMES_PER_MB = 33000;
     /** Heap kept for the screens, playback and everything that is not the song. */
-    static final int RESERVE_MB = 64;
+    static final int RESERVE_MB = 48;
     /** Never lower than this, so a small heap still takes an ordinary song (4:30 at 48 kHz). */
     static final long FLOOR = 270L * 48000;
 

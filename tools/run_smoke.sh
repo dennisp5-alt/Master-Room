@@ -18,6 +18,8 @@ run() {
   echo "=== $name" | tee -a ui-screens/result.txt
   adb shell am instrument -w -r "$@" "$RUNNER" > "ui-screens/$name.txt" 2>&1
   cat "ui-screens/$name.txt" >> ui-screens/result.txt
+  # One line per test: passed, failed or skipped (assumption not met on this system).
+  awk '/INSTRUMENTATION_STATUS: test=/{t=$0; sub(/.*test=/,"",t)} /INSTRUMENTATION_STATUS_CODE: /{c=$2; if (c=="0") print "  pass " t; else if (c=="-2") print "  FAIL " t; else if (c=="-4") print "  skip " t; else if (c=="-3") print "  ignored " t}' "ui-screens/$name.txt"
   grep -E "^OK \(" "ui-screens/$name.txt" || { echo "FAILED: $name"; tail -40 "ui-screens/$name.txt"; fails=$((fails+1)); }
 }
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
@@ -35,6 +37,7 @@ run restore -e class com.dennis.masterroom.ui.RestoreTest#comesBackAfterProcessD
 adb shell am force-stop "$PKG"
 run restore-damaged -e class com.dennis.masterroom.ui.RestoreTest#damagedSessionStillOpens
 adb logcat -d -s StabilityTest:I > ui-screens/measurements.txt || true
+echo "=== measurements"; grep -E "PERF|AAC|Length limit|refused" ui-screens/measurements.txt || true
 adb logcat -d -t 3000 > ui-screens/logcat.txt || true
 echo "runs failed: $fails"
 test "$fails" = 0

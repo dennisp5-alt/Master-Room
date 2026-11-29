@@ -143,6 +143,8 @@ public final class MainActivity extends Activity {
     private static boolean matchBeforeBlind = true, saving, working, rendering, stopping, importing, openCompareNext;
     private static double[] targetMid;
     private static File sessionDir;
+    /** Something about the restored session worth saying once, over whichever screen opens. */
+    private static String restoreNote;
     private static boolean commercial, cleanUpOn = true;
     /** The settings behind the newest takes, and the song they came from. */
     private static String roundLabel = "", masteredSong;
@@ -252,6 +254,8 @@ public final class MainActivity extends Activity {
         drawPreview();
         refreshCompare();
         if (openCompareNext && !order.isEmpty()) { openCompareNext = false; showCompare(true); }
+        // The compare screen hides the status line, so a restore problem is also said out loud.
+        if (restoreNote != null) { Toast.makeText(this, restoreNote, Toast.LENGTH_LONG).show(); restoreNote = null; }
     }
 
     @Override protected void onDestroy() {
@@ -2328,6 +2332,7 @@ public final class MainActivity extends Activity {
         statusNow = "Your masters from last time are still here."
                 + (skipped > 0 ? " " + skipped + (skipped == 1 ? " take" : " takes") + " could not be brought back." : "")
                 + (gone ? (source.isFile() ? " The original song file is no longer reachable; the saved copy is used instead." : " The original song file is no longer reachable.") : "");
+        if (skipped > 0 || gone) restoreNote = statusNow;
         openCompareNext = true;
     }
 
@@ -2341,7 +2346,10 @@ public final class MainActivity extends Activity {
                 Access.releaseAllBut(app, null);
                 statusNow = "Your masters from last time are still here. The original song file is no longer reachable"
                         + (copy ? "; the saved copy is used instead." : ".");
-                ui(a -> { a.statusLine.setText(statusNow); a.applyBusy(); });
+                ui(a -> {
+                    a.statusLine.setText(statusNow); a.applyBusy();
+                    Toast.makeText(a, statusNow, Toast.LENGTH_LONG).show();
+                });
             });
         }, "check-song");
         t.setPriority(Thread.MIN_PRIORITY);
