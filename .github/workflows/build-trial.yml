@@ -62,6 +62,20 @@ jobs:
           java -Xmx1g -cp build/host com.dennis.masterroom.engine.FlacChecks | tee flac.txt
           ! grep -q "skipped" flac.txt
           java -cp build/host com.dennis.masterroom.engine.ReportChecks
+      - name: Genre blend checks and single-genre preservation against v0.8.5
+        run: |
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreBlendChecks
+          # Every genre (and Commercial for the research-backed ones) mastered with v0.8.5's engine
+          # and this one, through the app's own genre path here: every master's PCM must match.
+          git fetch -q origin checkpoint/v0.8.5-before-genre-blend
+          git worktree add /tmp/v085 FETCH_HEAD
+          mkdir -p /tmp/v085host
+          javac -nowarn -encoding UTF-8 -d /tmp/v085host $(find /tmp/v085/app/src/main/java/com/dennis/masterroom/engine /tmp/v085/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java tools/check/com/dennis/masterroom/engine/GenreIntegrity.java
+          java -Xmx3g -cp /tmp/v085host com.dennis.masterroom.engine.GenreIntegrity genres-085.txt &
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreIntegrity genres-now.txt &
+          wait
+          test "$(wc -l < genres-now.txt)" = 54
+          diff genres-085.txt genres-now.txt && echo "ALL GENRES PCM-IDENTICAL TO v0.8.5"
       - name: Windows app checks on Linux (DesktopCheck, shared engine)
         run: |
           mkdir -p build/desktop/classes build/desktop/check

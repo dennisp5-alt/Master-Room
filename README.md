@@ -122,6 +122,52 @@ The **Release details → FILES** choice now has three options:
 - All 24-bit WAV, FLAC, mastering engine, codec and DesktopCheck checks continue unchanged. CI also runs `ExportFormatChecks` and an Android `StabilityTest.losslessExportFormatsPublishExactlyTheChosenFiles` which checks each file manifest and FLAC integrity after reading back from MediaStore.
 - A new v0.8.4 trial build is intentionally separate from the earlier v0.8.3 Spotify trial. PR #7 is still draft until approved.
 
+## Android v0.8.6 — Intelligent genre blending
+
+**One genre works as before.** Tapping a genre in the list replaces the genre and closes the list, exactly as in v0.8.5. The single-genre target is built from `Target.builtIn`, so every master is PCM-identical. CI masters all 48 genres, plus Commercial for the six research-backed ones, with v0.8.5's engine and this one, and diffs the PCM hashes.
+
+**Blending.** Tap *Blend with another genre* to add a second genre, and a third if you want:
+- The first genre is the primary. Tap a chip to make another genre primary, or × to remove it.
+- Defaults are 70/30 and 60/25/15.
+- Presets: Equal, Crossover (60/40 or 45/35/20), Primary (85/15 or 75/15/10) and Custom.
+- Two genres use a balance slider. Three use ± 5% steps that keep the total at 100%.
+- A genre at 0% has no effect.
+- Removing down to one genre goes back to the plain single choice.
+
+**How the target is built.** Every genre is a curve on the same 31 bands, from the same base shape. The blend is the weighted dB average of those curves, band by band. It is one curve, given to the existing EQ, so it gets the same four moves, strength and maximum correction as a single genre (strength and maximum correction are set only by Commercial). There are no extra stages. Weights change the tone only, never dynamics or loudness.
+
+**Low roll-off.** This is part of each curve, not a protective filter. The 22 Hz subsonic filter, mono below 100 Hz and the low-end dynamics are separate and unchanged.
+
+**Low-frequency check against the song.** Below 160 Hz, where the blend differs from the primary genre's curve:
+- **More low end than the primary:** used only if the song really has low end at 40–63 Hz. It's used in full within 3 dB of what the primary expects, and not at all 9 dB or more short of it.
+- **Less low end than the primary:** used only if the song has build-up. Nothing is taken out up to 2 dB above what the primary expects, and the full reduction applies at 8 dB above.
+
+So a 15% Electronic influence won't add bass to an acoustic song that has none, and 30% Acoustic won't thin an electronic track's real sub-bass. This check uses the existing band measurements. It does not separate the kick from the bass guitar.
+
+**Compatibility.** This is the RMS difference between curves, measured the way the EQ sees them, taken for the widest-apart pair in the blend. The thresholds come from all 1,128 pairs of the 48 genres:
+
+| | Compatible (lower third) | Moderate (up to three quarters) | Significant (review blend) |
+|---|---|---|---|
+| Standard curves | ≤ 0.52 dB | ≤ 1.14 dB | above 1.14 dB |
+| Commercial curves | ≤ 0.54 dB | ≤ 1.25 dB | above 1.25 dB |
+
+Compatibility describes how far apart the targets are, not whether the music works. It never blocks a choice or changes weights.
+
+**Commercial.** Each genre contributes its own curve: the larger research-backed one for Folk, Jazz, R&B / Soul, Funk / Disco, Hip-Hop and Electronic, and the standard one for the rest. The report names which is which, for example "Mixed-source Commercial blend".
+
+**Reference records** still override the genres; the blend isn't mixed into them. The session sheet's GENRE section gives:
+- the blend and primary genre;
+- the target source and compatibility;
+- the effective target as four offsets;
+- the low-frequency decision;
+- whether references override the blend.
+
+**Saving.** Settings keep `style` (the primary, as before) plus `blend`. Sessions record `genres`. Older settings and sessions load as one genre at 100%.
+
+**Primary genre only:** stem auto-balance, *Yours* learning and the reference shelf follow the primary genre, as before.
+
+Checks: `GenreBlendChecks` (maths, thresholds, eight representative blends, low-frequency cases, full masters), `GenreIntegrity` (all genres against v0.8.5), `SessionChecks`, and `GenreBlendUiTest` on the emulator.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`
