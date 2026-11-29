@@ -19,10 +19,13 @@ import java.util.List;
  * instant, with a short crossfade. Louder versions are turned down to the quietest one,
  * because the louder of two versions nearly always sounds better for that reason alone.
  *
- * Lifecycle: one playback thread and one AudioTrack at a time, created on play. Anything that
- * ends playback for good (clear, release, close) first stops the thread and waits for it, outside
- * this object's lock so the thread can never be stuck waiting on us, and only then releases the
- * track and closes the files the thread was reading. The player can be used again afterwards.
+ * Lifecycle: one playback thread and one audio output at a time, created on play. The thread owns
+ * its output: only the thread releases it, as it exits, so an output is never released while a
+ * write could still be using it, even when a write is stuck and the wait for the thread runs out.
+ * Ending playback (clear, release, close) signals the thread, unblocks its write and waits for it
+ * outside this object's lock; files are closed under each file's own lock, which the thread
+ * holds while reading, so a late thread finds them closed and stops. The player can be used
+ * again afterwards, with a fresh thread and output.
  */
 final class AbPlayer {
     static final class Version {
@@ -37,6 +40,58 @@ final class AbPlayer {
     }
 
     private static final int CHUNK = 2048;
+    /** Largest frame the WAV reader accepts: stereo 64-bit float. */
+    private static final int MOST_FRAME_BYTES = 2 * 8;
+
+    /** Where the audio goes. The phone's AudioTrack, or a stand-in for the checks. */
+    interface Output {
+        int sampleRate();
+        void play();
+        /** Pause, drop what is queued and stop: this also releases a write that is waiting. */
+        void halt();
+        void pause();
+        /** Blocking write of interleaved stereo floats; negative on error. */
+        int write(float[] data, int frames2);
+        long head();
+        /** Called once, by the playback thread only. */
+        void release();
+    }
+
+    interface Outputs { Output open(int rate); }
+
+    /** Replaced by the checks; the app uses the phone's AudioTrack. */
+    static volatile Outputs outputs = TrackOutput::open;
+
+    /** AudioTrack behind the Output calls. Control calls never touch a released track. */
+    static final class TrackOutput implements Output {
+        private final AudioTrack t;
+        private boolean released;
+        private TrackOutput(AudioTrack t) { this.t = t; }
+
+        static Output open(int rate) {
+            AudioFormat format = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
+            int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT);
+            try {
+                AudioTrack made = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                        .setAudioFormat(format).setBufferSizeInBytes(Math.max(min, CHUNK * 8 * 2)).build();
+                if (made.getState() != AudioTrack.STATE_INITIALIZED) { made.release(); return null; }
+                return new TrackOutput(made);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        @Override public int sampleRate() { return t.getSampleRate(); }
+        @Override public synchronized void play() { if (!released) try { t.play(); } catch (IllegalStateException ignored) { } }
+        @Override public synchronized void pause() { if (!released) try { t.pause(); } catch (IllegalStateException ignored) { } }
+        @Override public synchronized void halt() { if (!released) try { t.pause(); t.flush(); t.stop(); } catch (IllegalStateException ignored) { } }
+        @Override public int write(float[] data, int n) { return t.write(data, 0, n, AudioTrack.WRITE_BLOCKING); }
+        @Override public synchronized long head() { return released ? 0 : t.getPlaybackHeadPosition() & 0xFFFFFFFFL; }
+        @Override public synchronized void release() { if (!released) { released = true; t.release(); } }
+    }
     private final List<Version> versions = new ArrayList<>();
     private volatile int active;
     private volatile boolean playing;
@@ -46,7 +101,7 @@ final class AbPlayer {
     /** Guards thread and track: who owns the audio output right now. */
     private final Object audioLock = new Object();
     private Thread thread;
-    private volatile AudioTrack track;
+    private volatile Output track;
     /** The thread runs only while this matches the generation it was started with. */
     private volatile int generation;
     private static final long JOIN_MS = 2000;
@@ -62,9 +117,9 @@ final class AbPlayer {
 
     /** Fills out for the moment being heard now. Returns false when nothing is playing. */
     boolean barsNow(float[] out) {
-        AudioTrack t = track;
+        Output t = track;
         if (!playing || t == null) return false;
-        long head = t.getPlaybackHeadPosition() & 0xFFFFFFFFL;
+        long head = t.head();
         synchronized (barsLock) {
             for (int back = 1; back <= Math.min(keptCount, KEPT); back++) {
                 int i = (keptCount - back) % KEPT;
@@ -155,28 +210,17 @@ final class AbPlayer {
                 if (versions.isEmpty()) return;
                 rate = versions.get(0).header.rate;
             }
-            AudioTrack t = track;
+            Output t = track;
             boolean alive = thread != null && thread.isAlive();
-            // A track made for another sample rate (a different song) is not reused.
-            if (alive && t != null && t.getSampleRate() == rate && t.getState() == AudioTrack.STATE_INITIALIZED) {
+            // An output made for another sample rate (a different song) is not reused.
+            if (alive && t != null && t.sampleRate() == rate) {
                 playing = true;
                 t.play();
                 return;
             }
             stopAudioLocked();
-            AudioFormat format = new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build();
-            int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT);
-            AudioTrack made;
-            try {
-                made = new AudioTrack.Builder()
-                        .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                        .setAudioFormat(format).setBufferSizeInBytes(Math.max(min, CHUNK * 8 * 2)).build();
-            } catch (RuntimeException e) {
-                return;
-            }
-            if (made.getState() != AudioTrack.STATE_INITIALIZED) { made.release(); return; }
+            Output made = outputs.open(rate);
+            if (made == null) return;
             track = made;
             synchronized (barsLock) { sent = 0; keptCount = 0; }
             playing = true;
@@ -189,8 +233,8 @@ final class AbPlayer {
 
     void pause() {
         playing = false;
-        AudioTrack t = track;
-        if (t != null) { try { t.pause(); } catch (IllegalStateException ignored) { } }
+        Output t = track;
+        if (t != null) t.pause();
     }
 
     /**
@@ -210,17 +254,24 @@ final class AbPlayer {
         playing = false;
         generation++;
         Thread t = thread;
-        AudioTrack tr = track;
-        // Pausing and flushing unblocks a write the thread may be waiting in.
-        if (tr != null) { try { tr.pause(); tr.flush(); tr.stop(); } catch (IllegalStateException ignored) { } }
+        Output tr = track;
+        thread = null;
+        track = null;
+        // Halting unblocks a write the thread may be waiting in; the thread then releases the output.
+        if (tr != null) tr.halt();
         if (t != null && t != Thread.currentThread()) {
             t.interrupt();
             try { t.join(JOIN_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            // Still alive: its write is stuck. It keeps its output and releases it when the write
+            // returns; nothing here touches that output again.
+            if (t.isAlive()) lateThreads++;
+        } else if (tr != null) {
+            tr.release();
         }
-        thread = null;
-        track = null;
-        if (tr != null) { try { tr.release(); } catch (RuntimeException ignored) { } }
     }
+
+    /** Threads that outlived the wait (stuck in a write), for the checks. */
+    volatile int lateThreads;
 
     /** Whether a playback thread is running now, for the checks. */
     boolean threadAlive() {
@@ -243,8 +294,17 @@ final class AbPlayer {
         }
     }
 
-    private void loop(int gen, AudioTrack out) {
-        byte[] raw = new byte[CHUNK * 8];
+    private void loop(int gen, Output out) {
+        try {
+            run(gen, out);
+        } finally {
+            // The only place an output is released: after this thread's last write.
+            out.release();
+        }
+    }
+
+    private void run(int gen, Output out) {
+        byte[] raw = new byte[CHUNK * MOST_FRAME_BYTES];
         float[] al = new float[CHUNK], ar = new float[CHUNK], bl = new float[CHUNK], br = new float[CHUNK];
         float[] mix = new float[CHUNK * 2];
         int heard = active;
@@ -287,11 +347,11 @@ final class AbPlayer {
                     keptCount++;
                 }
                 if (generation != gen) break;
-                int wrote = out.write(mix, 0, CHUNK * 2, AudioTrack.WRITE_BLOCKING);
+                int wrote = out.write(mix, CHUNK * 2);
                 if (wrote < 0) break;
                 synchronized (barsLock) { sent += CHUNK; }
                 if (position == at) position = at + CHUNK;
-                if (!more) { position = 0; playing = false; try { out.pause(); } catch (IllegalStateException ignored) { } }
+                if (!more) { position = 0; playing = false; out.pause(); }
             }
         } catch (InterruptedException ignored) {
         } catch (Exception e) {
