@@ -340,9 +340,18 @@ public class UiSmokeTest {
                 new String[]{android.provider.MediaStore.MediaColumns.DISPLAY_NAME, android.provider.MediaStore.MediaColumns.SIZE}, null, null, null)) {
             while (c != null && c.moveToNext()) if (c.getLong(1) > 0) saved.add(c.getString(0));
         }
-        for (String f : new String[]{"Smoke Song_Warm_24bit.wav", "Smoke Song_Warm_16bit_44k.wav", "Smoke Song_Warm_320k.mp3", "Smoke Song_Warm_session.txt"}) {
-            assertTrue("Missing " + f + " in " + saved, saved.contains(f));
+        // Fresh installs use lossless FLAC by default; do not publish the legacy MP3/16-bit files.
+        String flacName = "Smoke Song_Warm_24bit.flac", reportName = "Smoke Song_Warm_session.txt";
+        assertTrue("Missing 24-bit FLAC in " + saved, saved.contains(flacName));
+        assertTrue("Missing session report in " + saved, saved.contains(reportName));
+        int published = 0;
+        for (String file : saved) {
+            if (!file.startsWith("Smoke Song_Warm_")) continue;
+            published++;
+            assertTrue("Unwanted delivery file: " + file,
+                    file.equals(flacName) || file.equals(reportName));
         }
+        assertEquals("Only lossless FLAC and the report are delivered by default", 2, published);
 
         tap("Session Sheet");
         ins.waitForIdleSync();
