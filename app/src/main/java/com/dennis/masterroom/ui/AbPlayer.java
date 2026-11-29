@@ -43,7 +43,11 @@ final class AbPlayer {
     /** Largest frame the WAV reader accepts: stereo 64-bit float. */
     private static final int MOST_FRAME_BYTES = 2 * 8;
 
-    /** Where the audio goes. The phone's AudioTrack, or a stand-in for the checks. */
+    /**
+     * Where the audio goes. The phone's AudioTrack, or a stand-in for the checks. Only the playback
+     * thread writes and releases; play, pause, halt and head may come from other threads at any time
+     * and must do nothing once the output is released.
+     */
     interface Output {
         int sampleRate();
         void play();
@@ -102,6 +106,8 @@ final class AbPlayer {
     private final Object audioLock = new Object();
     private Thread thread;
     private volatile Output track;
+    /** Guards only the swap of track, so the thread never waits on audioLock (held while joining it). */
+    private final Object trackLock = new Object();
     /** The thread runs only while this matches the generation it was started with. */
     private volatile int generation;
     private static final long JOIN_MS = 2000;
@@ -221,7 +227,7 @@ final class AbPlayer {
             stopAudioLocked();
             Output made = outputs.open(rate);
             if (made == null) return;
-            track = made;
+            synchronized (trackLock) { track = made; }
             synchronized (barsLock) { sent = 0; keptCount = 0; }
             playing = true;
             made.play();
@@ -254,9 +260,9 @@ final class AbPlayer {
         playing = false;
         generation++;
         Thread t = thread;
-        Output tr = track;
+        Output tr;
+        synchronized (trackLock) { tr = track; track = null; }
         thread = null;
-        track = null;
         // Halting unblocks a write the thread may be waiting in; the thread then releases the output.
         if (tr != null) tr.halt();
         if (t != null && t != Thread.currentThread()) {
@@ -298,7 +304,9 @@ final class AbPlayer {
         try {
             run(gen, out);
         } finally {
-            // The only place an output is released: after this thread's last write.
+            // The only place an output is released: after this thread's last write. If the thread is
+            // ending by itself (its files closed under it), the player stops pointing at the output too.
+            synchronized (trackLock) { if (track == out) track = null; }
             out.release();
         }
     }

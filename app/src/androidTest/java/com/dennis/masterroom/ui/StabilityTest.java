@@ -447,13 +447,13 @@ public class StabilityTest {
         final List<float[]> written = new ArrayList<>();
         volatile boolean keep;
         FakeOutput(int rate) { this.rate = rate; }
-        private void check() { if (released) misused = true; }
-        @Override public int sampleRate() { check(); return rate; }
-        @Override public void play() { check(); }
-        @Override public void halt() { check(); }
-        @Override public void pause() { check(); }
+        /** Control calls after release are allowed by the contract (no-ops); a write after release is not. */
+        @Override public int sampleRate() { return rate; }
+        @Override public void play() { }
+        @Override public void halt() { }
+        @Override public void pause() { }
         @Override public int write(float[] data, int n) {
-            check();
+            if (released) misused = true;
             inWrite = true;
             try {
                 CountDownLatch h = hold;
