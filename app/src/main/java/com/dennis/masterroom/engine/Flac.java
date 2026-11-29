@@ -307,6 +307,62 @@ public final class Flac {
 
     private static Decoded decode(File f, Sink sink, Decoded[] holdAll) throws IOException {
         try (InputStream in = new BufferedInputStream(new FileInputStream(f), 1 << 16)) {
+            return decode(in, sink, holdAll, null);
+        }
+    }
+
+    /** Called once STREAMINFO has been read, before any audio. */
+    interface Ready { void ready(Decoded d) throws IOException; }
+
+    /**
+     * Opens a FLAC source as the app's float audio, the same samples the WAV reader would give for
+     * the same integers (16-bit: v / 32768, 24-bit: v / 8388608), on every phone alike. Every CRC
+     * is checked, and a file whose MD5 does not match its audio is refused as damaged.
+     * @param maxFrames the phone's length limit
+     */
+    public static Audio read(InputStream raw, long maxFrames, Decoded info) throws IOException {
+        InputStream in = raw.markSupported() ? raw : new BufferedInputStream(raw, 1 << 16);
+        final float[][] lr = new float[2][];
+        final int[] at = {0};
+        final double[] scale = {1};
+        Decoded d = decode(in, (s, n) -> {
+            if (at[0] + n > lr[0].length) {
+                long grown = Math.min(Math.max((long) lr[0].length * 2, at[0] + n), maxFrames);
+                if (at[0] + n > grown) throw Wav.tooLong(at[0] + n, info == null ? 48000 : info.rate);
+                lr[0] = Arrays.copyOf(lr[0], (int) grown);
+                lr[1] = Arrays.copyOf(lr[1], (int) grown);
+            }
+            boolean stereo = s.length > 1;
+            for (int i = 0; i < n; i++) {
+                lr[0][at[0] + i] = sample(s[0][i], scale[0]);
+                lr[1][at[0] + i] = stereo ? sample(s[1][i], scale[0]) : lr[0][at[0] + i];
+            }
+            at[0] += n;
+        }, null, ready -> {
+            if (ready.channels > 2) throw new IOException("This file has " + ready.channels + " channels. Master Room works in stereo: export a stereo or mono mix and load that");
+            if (ready.frames > maxFrames) throw Wav.tooLong(ready.frames, ready.rate);
+            if (info != null) { info.rate = ready.rate; info.channels = ready.channels; info.bits = ready.bits; info.frames = ready.frames; }
+            scale[0] = 1L << (ready.bits - 1);
+            int start = (int) (ready.frames > 0 ? ready.frames : Math.min(maxFrames, 1 << 20));
+            lr[0] = new float[start]; lr[1] = new float[start];
+        });
+        boolean noMd5 = true;
+        for (byte b : d.md5) noMd5 &= b == 0;
+        if (!noMd5 && !d.md5Matches) throw new IOException("This FLAC is damaged: its audio does not match the checksum it carries");
+        float[] l = lr[0], r = lr[1];
+        if (at[0] < l.length) { l = Arrays.copyOf(l, at[0]); r = Arrays.copyOf(r, at[0]); }
+        if (info != null) info.frames = at[0];
+        return new Audio(l, r, d.rate);
+    }
+
+    private static float sample(int v, double scale) {
+        // Same arithmetic as the WAV reader: float division for 8 to 24 bits, double for 32.
+        return scale <= 8388608 ? v / (float) scale : (float) (v / scale);
+    }
+
+    private static Decoded decode(InputStream in, Sink sink, Decoded[] holdAll, Ready onReady) throws IOException {
+        {
+            skipId3(in);
             BitReader r = new BitReader(in);
             if (r.bits(32) != 0x664C6143) throw new IOException("Not a FLAC file");
             Decoded d = new Decoded();
@@ -335,6 +391,8 @@ public final class Flac {
                 }
             }
             if (!info) throw new IOException("FLAC has no STREAMINFO");
+            if (d.bits < 4 || d.bits > 32 || d.rate <= 0 || d.channels < 1) throw new IOException("This FLAC's STREAMINFO is damaged");
+            if (onReady != null) onReady.ready(d);
             if (holdAll != null) {
                 if (d.frames > Integer.MAX_VALUE) throw new IOException("FLAC too long to hold");
                 d.samples = new int[d.channels][(int) d.frames];
@@ -346,8 +404,10 @@ public final class Flac {
             int[][] frame = new int[d.channels][65536];
             int bytes = (d.bits + 7) / 8;
             byte[] hash = new byte[65536 * d.channels * bytes];
-            while (got < d.frames) {
-                int n = frame(r, d, frame, d.frames - got);
+            // Total 0 in STREAMINFO means "not known": read frames until the file ends.
+            boolean known = d.frames > 0;
+            while (known ? got < d.frames : !r.atEnd(in)) {
+                int n = frame(r, d, frame, known ? d.frames - got : Long.MAX_VALUE);
                 int p = 0;
                 for (int i = 0; i < n; i++) {
                     for (int c = 0; c < d.channels; c++) {
@@ -360,7 +420,24 @@ public final class Flac {
                 got += n;
             }
             d.md5Matches = Arrays.equals(d.md5, md.digest());
+            if (!known) d.frames = got;
             return d;
+        }
+    }
+
+    /** Some taggers put an ID3v2 block in front of the FLAC: step over it. */
+    private static void skipId3(InputStream in) throws IOException {
+        if (!in.markSupported()) return;
+        in.mark(10);
+        byte[] h = new byte[10];
+        int got = 0;
+        while (got < 10) { int n = in.read(h, got, 10 - got); if (n < 0) break; got += n; }
+        if (got == 10 && h[0] == 'I' && h[1] == 'D' && h[2] == '3') {
+            long size = ((h[6] & 0x7F) << 21) | ((h[7] & 0x7F) << 14) | ((h[8] & 0x7F) << 7) | (h[9] & 0x7F);
+            if ((h[5] & 0x10) != 0) size += 10;
+            while (size > 0) { long k = in.skip(size); if (k <= 0) { if (in.read() < 0) throw new IOException("FLAC ended in its ID3 tag"); k = 1; } size -= k; }
+        } else {
+            in.reset();
         }
     }
 
@@ -371,7 +448,7 @@ public final class Flac {
         int bsCode = r.bits(4), srCode = r.bits(4), chCode = r.bits(4), ssCode = r.bits(3);
         r.bits(1);
         int first = r.bits(8);
-        int extra = first < 0x80 ? 0 : first < 0xE0 ? 1 : first < 0xF0 ? 2 : first < 0xF8 ? 3 : first < 0xFC ? 4 : 5;
+        int extra = first < 0x80 ? 0 : first < 0xE0 ? 1 : first < 0xF0 ? 2 : first < 0xF8 ? 3 : first < 0xFC ? 4 : first < 0xFE ? 5 : 6;
         for (int i = 0; i < extra; i++) r.bits(8);
         int n;
         if (bsCode == 1) n = 192;
@@ -598,6 +675,15 @@ public final class Flac {
         }
 
         void align() { left = 0; }
+        /** At a frame boundary: whether the stream has ended. */
+        boolean atEnd(InputStream s) throws IOException {
+            if (left != 0 || !s.markSupported()) return false;
+            s.mark(1);
+            int b = s.read();
+            if (b < 0) return true;
+            s.reset();
+            return false;
+        }
         void skipBytes(int n) throws IOException { for (int i = 0; i < n; i++) bits(8); }
         /** At the start of a frame, which is always on a byte boundary. */
         void startCrc() { crc8 = 0; crc16 = 0; }

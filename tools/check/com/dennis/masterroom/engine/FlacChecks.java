@@ -86,6 +86,43 @@ public final class FlacChecks {
             wav.delete(); ref.delete();
         }
 
+        // Reading a FLAC as a source gives exactly what the WAV reader gives for the same samples.
+        for (int bits : new int[]{16, 24}) {
+            File wav = new File(dir, "s.wav"), flac = new File(dir, "s.flac");
+            Wav.write(wav, AudioIntegrity.song(44100, 5, 11 + bits), bits);
+            Flac.encode(wav, flac, info);
+            Flac.Decoded d = new Flac.Decoded();
+            Audio fromFlac;
+            try (java.io.InputStream in = new java.io.BufferedInputStream(new java.io.FileInputStream(flac))) { fromFlac = Flac.read(in, Long.MAX_VALUE, d); }
+            check(bits + "-bit FLAC source reads as exactly the WAV's samples", same(fromFlac, Wav.read(wav)) && d.bits == bits && d.rate == 44100);
+            // An ID3 tag in front, and a STREAMINFO that does not know its length (both seen in the wild).
+            byte[] b = Files.readAllBytes(flac.toPath());
+            byte[] id3 = new byte[10 + 300];
+            id3[0] = 'I'; id3[1] = 'D'; id3[2] = '3'; id3[3] = 4; id3[9] = (byte) 300 & 0x7F; id3[8] = (byte) (300 >> 7);
+            byte[] tagged = new byte[id3.length + b.length];
+            System.arraycopy(id3, 0, tagged, 0, id3.length);
+            System.arraycopy(b, 0, tagged, id3.length, b.length);
+            Audio t = Flac.read(new java.io.BufferedInputStream(new java.io.ByteArrayInputStream(tagged)), Long.MAX_VALUE, null);
+            check(bits + "-bit FLAC with an ID3 tag in front reads exactly", same(t, fromFlac));
+            byte[] unknown = b.clone();
+            // STREAMINFO total samples: the low 36 bits starting at byte 8+13 (after rate/channels/bps).
+            unknown[8 + 13] &= (byte) 0xF0; unknown[8 + 14] = 0; unknown[8 + 15] = 0; unknown[8 + 16] = 0; unknown[8 + 17] = 0;
+            for (int i = 0; i < 16; i++) unknown[8 + 18 + i] = 0;
+            Audio u = Flac.read(new java.io.BufferedInputStream(new java.io.ByteArrayInputStream(unknown)), Long.MAX_VALUE, null);
+            check(bits + "-bit FLAC with an unknown length reads exactly", same(u, fromFlac));
+            boolean refused;
+            try { Flac.read(new java.io.BufferedInputStream(new java.io.FileInputStream(flac)), 1000, null); refused = false; } catch (java.io.IOException e) { refused = e.getMessage().contains("too long"); }
+            check(bits + "-bit FLAC longer than the phone's limit is refused with the reason", refused);
+            if (ffmpeg) {
+                File theirs = new File(dir, "t.flac");
+                run("ffmpeg", "-v", "error", "-y", "-i", wav.getPath(), "-c:a", "flac", "-compression_level", "12", theirs.getPath());
+                Audio x = Flac.read(new java.io.BufferedInputStream(new java.io.FileInputStream(theirs)), Long.MAX_VALUE, null);
+                check(bits + "-bit FLAC from ffmpeg (LPC) reads as the WAV's samples", same(x, Wav.read(wav)));
+                theirs.delete();
+            }
+            wav.delete(); flac.delete();
+        }
+
         // Damage is caught, not decoded into wrong audio.
         File wav = new File(dir, "d.wav"), flac = new File(dir, "d.flac");
         Wav.write(wav, AudioIntegrity.song(48000, 3, 8), 24);
@@ -107,6 +144,12 @@ public final class FlacChecks {
         dir.delete();
         System.out.println(failed == 0 ? "FLAC CHECKS PASSED" + (skipped > 0 ? " (" + skipped + " independent checks skipped: tool not installed)" : "") : "FLAC CHECKS FAILED: " + failed);
         if (failed > 0) System.exit(1);
+    }
+
+    private static boolean same(Audio a, Audio b) {
+        if (a.frames() != b.frames() || a.rate != b.rate) return false;
+        for (int i = 0; i < a.frames(); i++) if (Float.floatToRawIntBits(a.l[i]) != Float.floatToRawIntBits(b.l[i]) || Float.floatToRawIntBits(a.r[i]) != Float.floatToRawIntBits(b.r[i])) return false;
+        return true;
     }
 
     private static Audio noise(int rate, int seconds, float level) {

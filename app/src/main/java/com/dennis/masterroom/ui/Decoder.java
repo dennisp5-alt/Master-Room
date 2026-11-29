@@ -8,6 +8,7 @@ import android.media.MediaFormat;
 import android.net.Uri;
 
 import com.dennis.masterroom.engine.Audio;
+import com.dennis.masterroom.engine.Flac;
 import com.dennis.masterroom.engine.Pcm;
 import com.dennis.masterroom.engine.SourceInfo;
 import com.dennis.masterroom.engine.Wav;
@@ -74,6 +75,21 @@ final class Decoder {
             } finally {
                 afd.close();
             }
+            // FLAC goes through the app's own decoder: exact, every bit depth, the same on every phone
+            // (some Android versions hand FLAC over as already-decoded 16-bit PCM).
+            if (isFlac(c, uri)) {
+                Flac.Decoded f = new Flac.Decoded();
+                Audio a;
+                try (InputStream raw = c.getContentResolver().openInputStream(uri)) {
+                    if (raw == null) throw new IOException("Could not open that file");
+                    a = Flac.read(new BufferedInputStream(raw, 1 << 16), Wav.maxFrames, f);
+                }
+                if (info != null) {
+                    info.codec = "FLAC"; info.rate = f.rate; info.channels = f.channels; info.bits = f.bits; info.lossy = false;
+                    info.measure(a);
+                }
+                return a;
+            }
             Audio a = decode(c, uri, info);
             if (info != null) info.measure(a);
             return a;
@@ -126,18 +142,13 @@ final class Decoder {
                 // Durations in headers are approximate: refuse early only when clearly over.
                 if (expected > Wav.maxFrames + rate) throw Wav.tooLong(expected, rate);
             }
-            int flacBits = "audio/flac".equals(mime) ? flacBits(c, uri) : 0;
             if (info != null) {
                 info.codec = SourceInfo.mimeCodec(mime);
                 info.rate = rate; info.channels = channels;
                 info.lossy = !SourceInfo.lossless(info.codec);
-                info.bits = flacBits;
                 if (info.lossy) info.kbps = kbps(c, uri, format, durationUs);
             }
             codec = MediaCodec.createDecoderByType(mime);
-            // FLAC can hold 24-bit audio: ask for float output so nothing is cut to 16 bits. Other
-            // formats decode exactly as before (the decoder's own default).
-            if (flacBits > 16) format.setInteger(MediaFormat.KEY_PCM_ENCODING, ENCODING_PCM_FLOAT);
             codec.configure(format, null, null, 0);
             codec.start();
             Out out = new Out(rate);
@@ -181,7 +192,7 @@ final class Decoder {
                 }
             }
             if (out.frames == 0) throw new IOException("No audio could be decoded from that file. It may be damaged");
-            if (info != null && flacBits > 16 && out.kind == Pcm.S16) info.decodedBits = 16;
+            if (info != null && !info.lossy && out.kind == Pcm.S16) info.decodedBits = 16;
             return out.audio();
         } catch (IllegalStateException e) {
             // MediaCodec.CodecException and decoders that give up on damaged data.
@@ -195,18 +206,29 @@ final class Decoder {
         }
     }
 
-    /** Bits per sample from a FLAC file's STREAMINFO, or 0 if it cannot be read. */
-    private static int flacBits(Context c, Uri uri) {
-        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
-            byte[] h = new byte[22];
-            int got = 0;
-            while (in != null && got < h.length) { int n = in.read(h, got, h.length - got); if (n < 0) break; got += n; }
-            if (got < 22 || h[0] != 'f' || h[1] != 'L' || h[2] != 'a' || h[3] != 'C' || (h[4] & 0x7F) != 0) return 0;
-            // STREAMINFO from byte 8: block sizes (4), frame sizes (6), then 20 bits rate, 3 channels, 5 bits-1.
-            return (((h[20] & 1) << 4) | ((h[21] & 0xFF) >> 4)) + 1;
+    /** Whether the file is FLAC, looking past an ID3 tag if there is one. */
+    private static boolean isFlac(Context c, Uri uri) {
+        try (InputStream raw = c.getContentResolver().openInputStream(uri)) {
+            if (raw == null) return false;
+            InputStream in = new BufferedInputStream(raw, 1 << 12);
+            byte[] h = new byte[10];
+            int got = read(in, h);
+            if (got >= 4 && h[0] == 'f' && h[1] == 'L' && h[2] == 'a' && h[3] == 'C') return true;
+            if (got < 10 || h[0] != 'I' || h[1] != 'D' || h[2] != '3') return false;
+            long size = ((h[6] & 0x7F) << 21) | ((h[7] & 0x7F) << 14) | ((h[8] & 0x7F) << 7) | (h[9] & 0x7F);
+            if ((h[5] & 0x10) != 0) size += 10;
+            while (size > 0) { long k = in.skip(size); if (k <= 0) return false; size -= k; }
+            byte[] m = new byte[4];
+            return read(in, m) == 4 && m[0] == 'f' && m[1] == 'L' && m[2] == 'a' && m[3] == 'C';
         } catch (IOException | RuntimeException e) {
-            return 0;
+            return false;
         }
+    }
+
+    private static int read(InputStream in, byte[] b) throws IOException {
+        int got = 0;
+        while (got < b.length) { int n = in.read(b, got, b.length - got); if (n < 0) break; got += n; }
+        return got;
     }
 
     /** A lossy file's bit rate: from the decoder's format, else the file size over its length. */
