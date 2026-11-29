@@ -52,6 +52,9 @@ jobs:
           java -Xmx64m -cp build/host WavChecks
           java -Xmx1g -cp build/host com.dennis.masterroom.engine.WorkFileChecks
           java -cp build/host com.dennis.masterroom.ui.SessionChecks
+          # Pure-Java tests of FLAC, WAV and dual delivery manifests and migration.
+          javac -nowarn -encoding UTF-8 -cp build/host -d build/host app/src/main/java/com/dennis/masterroom/ui/ExportFormat.java tools/check/com/dennis/masterroom/ui/ExportFormatChecks.java
+          java -cp build/host com.dennis.masterroom.ui.ExportFormatChecks
       - name: Spotify/Suno checks (FLAC lossless, reports)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq flac ffmpeg > /dev/null
