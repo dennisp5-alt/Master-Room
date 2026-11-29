@@ -184,6 +184,12 @@ public final class MainActivity extends Activity {
         if (Streaming.phoneCodec == null) Streaming.phoneCodec = new AacCodec();
         app = getApplicationContext();
         current = this;
+        // Working copies live in the app's own cache, each with its own name. At a fresh start no
+        // session can be using one, so any left by a killed process are cleared, on the worker so
+        // a render queued after it can never lose its file.
+        Engineer.workDir = new File(getCacheDir(), "work");
+        if (!working) worker.execute(() -> Engineer.cleanStale(0));
+        Wav.maxFrames = Limits.maxFrames(this);
         Look.load(this);
         parts = new Parts(this);
         FrameLayout root = new FrameLayout(this);
@@ -213,9 +219,6 @@ public final class MainActivity extends Activity {
         dock.addView(masterButton, Parts.line(Look.dp(58), 6));
         root.addView(dock, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
         setContentView(root);
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9);
-        }
         refreshReferences();
         refreshAlbum();
         refreshCeiling();
@@ -253,7 +256,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (current == this) current = null;
-        if (isFinishing() && !working) { player.pause(); stopSong(); }
+        // Closed for good, with nothing running: free the speaker and the playback thread. The
+        // versions stay, so coming back in the same process still has the comparison ready.
+        if (isFinishing() && !working) { player.releaseAudio(); stopSong(); }
         super.onDestroy();
     }
 
@@ -461,7 +466,7 @@ public final class MainActivity extends Activity {
         }
         pathPanel.addView(path, Parts.line(Parts.WRAP, 5));
 
-        masterButton = parts.gold("MASTER IT", v -> { if (rendering) stopRender(); else master(); });
+        masterButton = parts.gold("MASTER IT", v -> { if (rendering) stopRender(); else { askForNotificationsOnce(); master(); } });
         Look.enable(masterButton, false);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
@@ -581,7 +586,12 @@ public final class MainActivity extends Activity {
         if (open) main.postDelayed(this::showSettings, 80);
     }
 
-    private static boolean hasSource() { return songUri != null || stemSet != null; }
+    private static boolean hasSource() { return songUri != null || stemSet != null || savedSource(); }
+
+    /** The copy of the song kept with the last masters, usable when the original file has gone. */
+    private static boolean savedSource() {
+        return sessionDir != null && song != null && song.equals(masteredSong) && new File(sessionDir, "source.wav").isFile();
+    }
 
     // Stems ------------------------------------------------------------------
 
@@ -1010,13 +1020,14 @@ public final class MainActivity extends Activity {
         if (songPlayer != null || stemPlayer != null) { stopSong(); return; }
         if (measuredNow == null) return;
         if (stemSet != null) { startStems(); return; }
-        if (songUri == null) return;
+        if (songUri == null && !savedSource()) return;
         player.pause();
         try {
             android.media.MediaPlayer mp = new android.media.MediaPlayer();
             mp.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                     .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build());
-            mp.setDataSource(this, songUri);
+            if (songUri != null) mp.setDataSource(this, songUri);
+            else mp.setDataSource(new File(sessionDir, "source.wav").getPath());
             mp.setOnCompletionListener(x -> stopSong());
             mp.setOnPreparedListener(x -> {
                 if (songPlayer == x) x.start();
@@ -1749,6 +1760,9 @@ public final class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("audio/*");
+        // Only the song is read again later (playing it, mastering it after a restart). References,
+        // imported masters and stems are read once and copied, so they need no lasting access.
+        if (code == PICK_SONG) i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         if (code == PICK_STEMS) {
             i.setType("*/*");
             i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"audio/*", "application/zip", "application/x-zip-compressed"});
@@ -1772,7 +1786,9 @@ public final class MainActivity extends Activity {
         Uri uri = data.getData();
         if (code == PICK_SONG) {
             if (stemSet != null) clearStems();
+            Access.keep(this, uri, data.getFlags());
             songUri = uri; song = nameOf(uri);
+            Access.releaseAllBut(this, uri);
             songName.setText(song);
             titleField.setText(song);
             setMeta("Measuring");
@@ -1806,8 +1822,12 @@ public final class MainActivity extends Activity {
         ui(a -> a.statusLine.setText(s));
     }
 
-    private static void fail(Throwable e) {
-        String why = e instanceof OutOfMemoryError ? "The phone ran out of memory for this song" : String.valueOf(e.getMessage());
+    private static void fail(Throwable e) { fail(e, true); }
+
+    /** @param job whether a render or save had started the background service */
+    private static void fail(Throwable e, boolean job) {
+        String why = e instanceof OutOfMemoryError ? "The phone ran out of memory for this song. " + Limits.advice()
+                : e.getMessage() == null || e.getMessage().isEmpty() ? "Something went wrong (" + e.getClass().getSimpleName() + ")" : e.getMessage();
         main.post(() -> {
             working = false;
             rendering = false;
@@ -1819,9 +1839,9 @@ public final class MainActivity extends Activity {
                 a.applyBusy();
                 a.lightPath(-1);
                 a.statusLine.setText(why);
-                if (a.compareScreen.getVisibility() == View.VISIBLE) Toast.makeText(a, why, Toast.LENGTH_LONG).show();
+                Toast.makeText(a, why, Toast.LENGTH_LONG).show();
             });
-            RenderService.end(app, why);
+            if (job) RenderService.end(app, why);
         });
     }
 
@@ -1885,6 +1905,25 @@ public final class MainActivity extends Activity {
 
     // Mastering ---------------------------------------------------------------
 
+    private static final int NOTIFY_REQUEST = 9;
+
+    /** Asks once, the first time a render starts. Refusing changes nothing but the notification. */
+    private void askForNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < 33 || RenderService.notificationsAllowed(this)) return;
+        SharedPreferences prefs = getSharedPreferences("choices", MODE_PRIVATE);
+        if (prefs.getBoolean("askedNotifications", false)) return;
+        prefs.edit().putBoolean("askedNotifications", true).apply();
+        Toast.makeText(this, "Allow notifications to follow mastering from other apps. It works either way.", Toast.LENGTH_LONG).show();
+        requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFY_REQUEST);
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code != NOTIFY_REQUEST) return;
+        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (!granted) Toast.makeText(this, "No notifications: progress and results show here in the app.", Toast.LENGTH_LONG).show();
+    }
+
     private void master() {
         stopSong();
         final double asked = level;
@@ -1927,6 +1966,8 @@ public final class MainActivity extends Activity {
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         final PowerManager.WakeLock lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "masterroom:render");
         lock.acquire(60 * 60 * 1000L);
+        // Stopped or failed partway: the working copy goes at once, not at the next render.
+        final Engineer.Session[] live = {null};
         worker.execute(() -> {
             try {
                 long t0 = System.nanoTime();
@@ -1978,6 +2019,7 @@ public final class MainActivity extends Activity {
                 Audio[] holder = {in};
                 in = null;
                 Engineer.Session session = Engineer.prepare(holder, target, asked, options, bar);
+                live[0] = session;
                 final Listen before = asItCame != null ? asItCame : session.before;
                 sourceFlatPeaks = session.sourceFlatPeaks;
                 main.post(() -> { setMeta(meta); measuredNow = before; ui(a -> a.showMeasured(before)); });
@@ -1990,6 +2032,7 @@ public final class MainActivity extends Activity {
                     takeIndex[0]++;
                     Engineer.Result r = Engineer.master(session, take, asked, bar);
                     float[] bars = WaveView.measure(r.master, BARS);
+                    status(take.label + ": writing the files");
                     File[] files = Engineer.deliver(r, dir, name + "_" + take.label);
                     r.master = null;
                     results.add(r);
@@ -2011,7 +2054,7 @@ public final class MainActivity extends Activity {
                 List<Item> kept = new ArrayList<>();
                 for (Item i : lastRound) {
                     File[] moved = new File[i.files.length];
-                    for (int f = 0; f < moved.length; f++) { moved[f] = new File(shelf, i.files[f].getName()); i.files[f].renameTo(moved[f]); }
+                    for (int f = 0; f < moved.length; f++) { moved[f] = new File(shelf, i.files[f].getName()); move(i.files[f], moved[f]); }
                     i.files = moved;
                     i.earlier = true;
                     i.name = i.take + ", " + lastLabel;
@@ -2020,13 +2063,15 @@ public final class MainActivity extends Activity {
                 deleteAll(home);
                 home.mkdirs();
                 File[] fresh = dir.listFiles();
-                if (fresh != null) for (File f : fresh) f.renameTo(new File(home, f.getName()));
+                if (fresh != null) for (File f : fresh) move(f, new File(home, f.getName()));
                 dir.delete();
                 for (Item i : made) if (i.files != null) for (int f = 0; f < i.files.length; f++) i.files[f] = new File(home, i.files[f].getName());
                 List<Item> all = new ArrayList<>(made);
                 all.addAll(kept);
                 File playSource = new File(home, sourceFile.getName());
+                // Every file is checked readable here, so "done" is only said once they really are.
                 for (Item i : all) player.add(new AbPlayer.Version(i.name, i.files == null ? playSource : i.files[0], i.lufs, i.truePeak, i.report != null && !i.earlier));
+                for (Item i : all) if (i.files != null && !(i.files[1].isFile() && i.files[1].length() > 44)) throw new IOException("The " + i.name + " file was not written in full");
                 sessionDir = home;
                 sheet = text;
                 main.post(() -> {
@@ -2043,7 +2088,7 @@ public final class MainActivity extends Activity {
                     for (int i = 0; i < player.size(); i++) order.add(i);
                     selected = 0;
                     player.select(0);
-                    worker.execute(MainActivity::storeRound);
+                    saveRoundLater();
                     java.util.Arrays.fill(stageDone, true);
                     runningStage = -1;
                     statusNow = "Done. Your takes are ready to compare.";
@@ -2055,8 +2100,13 @@ public final class MainActivity extends Activity {
                 deleteAll(new File(app.getExternalFilesDir(null), "session_new"));
                 main.post(MainActivity::stopped);
             } catch (Throwable e) {
+                deleteAll(new File(app.getExternalFilesDir(null), "session_new"));
+                // If it failed after the old takes were let go, put back whatever is still on storage,
+                // so the list on screen always matches what the player holds.
+                main.post(() -> { if (player.size() != items.size()) { items.clear(); order.clear(); loadRound(); ui(MainActivity::refreshCompare); } });
                 fail(e);
             } finally {
+                if (live[0] != null) live[0].release();
                 if (lock.isHeld()) lock.release();
             }
         });
@@ -2108,7 +2158,7 @@ public final class MainActivity extends Activity {
                     importing = false;
                     ui(x -> { x.importButton.setText("Import Stem Lab master"); x.refreshCompare(); });
                 });
-                fail(e);
+                fail(e, false);
             }
         });
     }
@@ -2139,18 +2189,28 @@ public final class MainActivity extends Activity {
             try {
                 RenderService.update(app, "Saving " + chosen.name, -1);
                 File mp3 = new File(sessionDir, base + "_320k.mp3");
-                Release.mp3(chosen.files[1], mp3, info);
-                storeWav(chosen.files[0], base + "_24bit.wav", info);
-                storeWav(chosen.files[1], base + "_16bit_44k.wav", info);
-                store(mp3, "audio/mpeg");
                 File notes = new File(sessionDir, base + "_session.txt");
-                try (PrintWriter w = new PrintWriter(new FileWriter(notes))) { w.print(chosen.notes.isEmpty() ? sheet : chosen.notes); }
-                store(notes, "text/plain");
+                Exporter export = new Exporter(app.getContentResolver());
+                try {
+                    Release.mp3(chosen.files[1], mp3, info);
+                    try (PrintWriter w = new PrintWriter(new FileWriter(notes))) { w.print(chosen.notes.isEmpty() ? sheet : chosen.notes); }
+                    export.add(base + "_24bit.wav", "audio/wav", out -> Release.copyTagged(chosen.files[0], out, info));
+                    export.add(base + "_16bit_44k.wav", "audio/wav", out -> Release.copyTagged(chosen.files[1], out, info));
+                    export.add(mp3.getName(), "audio/mpeg", out -> copy(mp3, out));
+                    export.add(notes.getName(), "text/plain", out -> copy(notes, out));
+                    export.publish();
+                } catch (IOException | RuntimeException e) {
+                    export.abandon();
+                    throw e;
+                } finally {
+                    mp3.delete();
+                    notes.delete();
+                }
                 addToAlbum(chosen);
                 main.post(() -> {
                     saving = false;
                     chosen.saved = true;
-                    worker.execute(MainActivity::storeRound);
+                    saveRoundLater();
                     remember("saved", chosen.take);
                     RenderService.end(app, "Saved to Download/Master Room");
                     ui(a -> {
@@ -2166,31 +2226,24 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private static Uri newDownload(String name, String mime) throws IOException {
-        ContentValues v = new ContentValues();
-        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-        v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Master Room");
-        Uri uri = app.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-        if (uri == null) throw new IOException("Could not save " + name);
-        return uri;
-    }
-
-    private static void storeWav(File f, String name, Release.Info info) throws IOException {
-        Uri uri = newDownload(name, "audio/wav");
-        try (OutputStream out = new java.io.BufferedOutputStream(app.getContentResolver().openOutputStream(uri), 1 << 16)) {
-            Release.copyTagged(f, out, info);
-        }
-    }
-
-    private static void store(File f, String mime) throws IOException {
-        Uri uri = newDownload(f.getName(), mime);
-        try (OutputStream out = app.getContentResolver().openOutputStream(uri); InputStream in = new FileInputStream(f)) {
-            if (out == null) throw new IOException("Could not save " + f.getName());
+    private static void copy(File f, OutputStream out) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
             byte[] b = new byte[1 << 16];
             int n;
             while ((n = in.read(b)) > 0) out.write(b, 0, n);
         }
+    }
+
+    /** A rename that must happen: a copy is made when rename cannot, and failure is an error, not a lost file. */
+    private static void move(File from, File to) throws IOException {
+        if (from.renameTo(to)) return;
+        try (InputStream in = new FileInputStream(from); OutputStream out = new FileOutputStream(to)) {
+            byte[] b = new byte[1 << 16];
+            int n;
+            while ((n = in.read(b)) > 0) out.write(b, 0, n);
+        }
+        if (to.length() != from.length()) { to.delete(); throw new IOException("Could not move " + from.getName()); }
+        from.delete();
     }
 
     private static void deleteAll(File dir) {
@@ -2206,127 +2259,93 @@ public final class MainActivity extends Activity {
 
     private static File roundFile() { return new File(app.getExternalFilesDir(null), "masters.properties"); }
 
-    private static void storeRound() {
-        final List<Item> list = new ArrayList<>();
-        for (Item i : items) if (i.files != null || "Source".equals(i.take)) list.add(i);
-        java.util.Properties p = new java.util.Properties();
-        p.setProperty("song", song == null ? "" : song);
-        p.setProperty("uri", songUri == null ? "" : songUri.toString());
-        p.setProperty("meta", metaNow == null ? "" : metaNow);
-        p.setProperty("label", roundLabel);
-        p.setProperty("sheet", sheet == null ? "" : sheet);
-        p.setProperty("level", Double.toString(level));
-        p.setProperty("count", Integer.toString(list.size()));
-        p.setProperty("refs", refPunch + "," + refWidth + "," + refLow);
-        if (targetMid != null) p.setProperty("target", csv(targetMid));
-        p.setProperty("flat", Integer.toString(sourceFlatPeaks));
-        for (int n = 0; n < list.size(); n++) {
-            Item i = list.get(n);
-            String k = "item." + n + ".";
-            p.setProperty(k + "name", i.name);
-            p.setProperty(k + "take", i.take);
-            p.setProperty(k + "numbers", i.lufs + "," + i.lra + "," + i.truePeak + "," + i.punch);
-            p.setProperty(k + "mid", csv(i.mid));
-            p.setProperty(k + "side", csv(i.side));
-            StringBuilder bars = new StringBuilder();
-            for (float b : i.bars) bars.append(bars.length() == 0 ? "" : ",").append(b);
-            p.setProperty(k + "bars", bars.toString());
-            p.setProperty(k + "flags", i.saved + "," + i.earlier);
-            p.setProperty(k + "verdict", i.verdict);
-            p.setProperty(k + "streaming", i.streaming);
-            p.setProperty(k + "notes", i.notes);
-            if (i.files != null) p.setProperty(k + "files", i.files[0].getPath() + "|" + i.files[1].getPath());
-            if (i.report != null) {
-                StringBuilder spots = new StringBuilder();
-                for (Distortion.Spot s : i.report.spots) spots.append(s.startSeconds).append(',').append(s.endSeconds).append(',').append(s.scoreDb).append(',').append(s.audible).append(';');
-                p.setProperty(k + "report", i.report.audible + "," + i.report.borderline + "," + i.report.worstDb);
-                p.setProperty(k + "spots", spots.toString());
-            }
-        }
-        File next = new File(roundFile().getPath() + ".tmp");
-        try (OutputStream out = new FileOutputStream(next)) {
-            p.store(out, null);
-        } catch (IOException e) {
-            return;
-        }
-        next.renameTo(roundFile());
+    /** Takes a copy of the round on the main thread, where it changes, and writes it on the worker. */
+    private static void saveRoundLater() {
+        final RoundStore.Round r = snapshotRound();
+        worker.execute(() -> {
+            try { RoundStore.save(roundFile(), r); } catch (IOException | RuntimeException ignored) { }
+        });
     }
 
-    /** After the app has been closed: puts the last masters back, files and results. */
-    private static void loadRound() {
-        File f = roundFile();
-        if (!f.exists()) return;
-        java.util.Properties p = new java.util.Properties();
-        try (InputStream in = new FileInputStream(f)) {
-            p.load(in);
-            File home = new File(app.getExternalFilesDir(null), "session");
-            File source = new File(home, "source.wav");
-            if (!source.exists()) return;
-            List<Item> list = new ArrayList<>();
-            int count = Integer.parseInt(p.getProperty("count", "0"));
-            for (int n = 0; n < count; n++) {
-                String k = "item." + n + ".";
-                double[] v = numbers(p.getProperty(k + "numbers"));
-                String[] barText = p.getProperty(k + "bars").split(",");
-                float[] bars = new float[barText.length];
-                for (int b = 0; b < bars.length; b++) bars[b] = Float.parseFloat(barText[b]);
-                File[] files = null;
-                String paths = p.getProperty(k + "files");
-                if (paths != null) {
-                    String[] two = paths.split("\\|");
-                    files = new File[]{new File(two[0]), new File(two[1])};
-                    if (!files[0].exists() || !files[1].exists()) continue;
-                }
-                Item i = new Item(p.getProperty(k + "name"), p.getProperty(k + "take"), v[0], v[1], v[2], v[3], numbers(p.getProperty(k + "mid")), numbers(p.getProperty(k + "side")), bars, files);
-                String[] flags = p.getProperty(k + "flags").split(",");
-                i.saved = Boolean.parseBoolean(flags[0]);
-                i.earlier = Boolean.parseBoolean(flags[1]);
-                i.verdict = p.getProperty(k + "verdict", "");
-                i.streaming = p.getProperty(k + "streaming", "");
-                i.notes = p.getProperty(k + "notes", "");
-                String report = p.getProperty(k + "report");
-                if (report != null) {
-                    double[] r = numbers(report);
-                    i.report = new Distortion.Report();
-                    i.report.audible = (int) r[0]; i.report.borderline = (int) r[1]; i.report.worstDb = r[2];
-                    for (String s : p.getProperty(k + "spots", "").split(";")) {
-                        if (s.isEmpty()) continue;
-                        String[] x = s.split(",");
-                        Distortion.Spot spot = new Distortion.Spot();
-                        spot.startSeconds = Double.parseDouble(x[0]); spot.endSeconds = Double.parseDouble(x[1]);
-                        spot.scoreDb = Double.parseDouble(x[2]); spot.audible = Boolean.parseBoolean(x[3]);
-                        i.report.spots.add(spot);
-                    }
-                }
-                list.add(i);
-            }
-            if (list.isEmpty()) return;
-            player.clear();
-            for (Item i : list) player.add(new AbPlayer.Version(i.name, i.files == null ? source : i.files[0], i.lufs, i.truePeak, i.report != null && !i.earlier));
-            items.clear(); items.addAll(list);
-            order.clear();
-            for (int n = 0; n < player.size(); n++) order.add(n);
-            selected = 0;
-            player.select(0);
-            sessionDir = home;
-            song = p.getProperty("song");
-            masteredSong = song;
-            String uri = p.getProperty("uri", "");
-            songUri = uri.isEmpty() ? null : Uri.parse(uri);
-            metaNow = p.getProperty("meta", "");
-            roundLabel = p.getProperty("label", "");
-            sheet = p.getProperty("sheet", "");
-            level = Double.parseDouble(p.getProperty("level", "-14"));
-            sourceFlatPeaks = Integer.parseInt(p.getProperty("flat", "0"));
-            double[] refs = numbers(p.getProperty("refs", "NaN,NaN,NaN"));
-            refPunch = refs[0]; refWidth = refs[1]; refLow = refs[2];
-            String target = p.getProperty("target");
-            targetMid = target == null ? null : numbers(target);
-            statusNow = "Your masters from last time are still here.";
-            openCompareNext = true;
-        } catch (IOException | RuntimeException e) {
-            player.clear(); items.clear(); order.clear();
+    private static RoundStore.Round snapshotRound() {
+        RoundStore.Round r = new RoundStore.Round();
+        r.song = song; r.uri = songUri == null ? "" : songUri.toString(); r.meta = metaNow; r.label = roundLabel;
+        r.sheet = sheet; r.level = level; r.flat = sourceFlatPeaks;
+        r.refs = new double[]{refPunch, refWidth, refLow};
+        r.target = targetMid;
+        for (Item i : items) {
+            if (i.files == null && !"Source".equals(i.take)) continue;
+            RoundStore.Entry e = new RoundStore.Entry();
+            e.name = i.name; e.take = i.take; e.lufs = i.lufs; e.lra = i.lra; e.truePeak = i.truePeak; e.punch = i.punch;
+            e.mid = i.mid; e.side = i.side; e.bars = i.bars; e.files = i.files == null ? null : i.files.clone();
+            e.saved = i.saved; e.earlier = i.earlier; e.verdict = i.verdict; e.streaming = i.streaming; e.notes = i.notes; e.report = i.report;
+            r.items.add(e);
         }
+        return r;
+    }
+
+    /** After the app has been closed: puts the last masters back, files and results. Each take on its own. */
+    private static void loadRound() {
+        File home = new File(app.getExternalFilesDir(null), "session");
+        File source = new File(home, "source.wav");
+        RoundStore.Round r = RoundStore.load(roundFile(), source);
+        if (r == null) return;
+        List<Item> list = new ArrayList<>();
+        player.clear();
+        int skipped = r.skipped;
+        for (RoundStore.Entry e : r.items) {
+            Item i = new Item(e.name, e.take, e.lufs, e.lra, e.truePeak, e.punch, e.mid, e.side, e.bars, e.files);
+            i.saved = e.saved; i.earlier = e.earlier; i.verdict = e.verdict; i.streaming = e.streaming; i.notes = e.notes; i.report = e.report;
+            try {
+                player.add(new AbPlayer.Version(i.name, i.files == null ? source : i.files[0], i.lufs, i.truePeak, i.report != null && !i.earlier));
+                list.add(i);
+            } catch (IOException | RuntimeException damaged) {
+                skipped++;
+            }
+        }
+        if (list.isEmpty()) { player.clear(); return; }
+        items.clear(); items.addAll(list);
+        order.clear();
+        for (int n = 0; n < player.size(); n++) order.add(n);
+        selected = 0;
+        player.select(0);
+        sessionDir = home;
+        song = r.song;
+        masteredSong = song;
+        songUri = r.uri.isEmpty() ? null : Uri.parse(r.uri);
+        // Without a kept grant the original cannot be read after a restart; the saved copy stands in.
+        boolean gone = songUri != null && !Access.held(app, songUri);
+        if (gone) songUri = null;
+        Access.releaseAllBut(app, songUri);
+        if (songUri != null) checkStillThere(songUri, source.isFile());
+        metaNow = r.meta;
+        roundLabel = r.label;
+        sheet = r.sheet;
+        level = r.level;
+        sourceFlatPeaks = r.flat;
+        refPunch = r.refs[0]; refWidth = r.refs[1]; refLow = r.refs[2];
+        targetMid = r.target;
+        statusNow = "Your masters from last time are still here."
+                + (skipped > 0 ? " " + skipped + (skipped == 1 ? " take" : " takes") + " could not be brought back." : "")
+                + (gone ? (source.isFile() ? " The original song file is no longer reachable; the saved copy is used instead." : " The original song file is no longer reachable.") : "");
+        openCompareNext = true;
+    }
+
+    /** A kept grant can outlive the file (deleted, moved, card removed): check off the main thread. */
+    private static void checkStillThere(final Uri uri, final boolean copy) {
+        Thread t = new Thread(() -> {
+            if (Access.readable(app, uri)) return;
+            main.post(() -> {
+                if (!uri.equals(songUri)) return;
+                songUri = null;
+                Access.releaseAllBut(app, null);
+                statusNow = "Your masters from last time are still here. The original song file is no longer reachable"
+                        + (copy ? "; the saved copy is used instead." : ".");
+                ui(a -> { a.statusLine.setText(statusNow); a.applyBusy(); });
+            });
+        }, "check-song");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     /** Stands in for Android closing the app, for the screen test. */
@@ -2571,7 +2590,7 @@ public final class MainActivity extends Activity {
                     ui(x -> { x.applyBusy(); x.statusLine.setText(statusNow); x.refreshReferences(); });
                 });
             } catch (Throwable e) {
-                fail(e);
+                fail(e, false);
             }
         });
     }
