@@ -434,6 +434,152 @@ public class StabilityTest {
         for (File f : a44) f.delete();
     }
 
+    /** A stand-in output: can hold a write for as long as a test wants and records any misuse. */
+    static final class FakeOutput implements AbPlayer.Output {
+        final int rate;
+        volatile CountDownLatch hold;
+        volatile boolean released, misused, inWrite;
+        volatile int releases, writes;
+        volatile Thread releasedBy;
+        volatile int blockMs;
+        final List<float[]> written = new ArrayList<>();
+        volatile boolean keep;
+        FakeOutput(int rate) { this.rate = rate; }
+        private void check() { if (released) misused = true; }
+        @Override public int sampleRate() { check(); return rate; }
+        @Override public void play() { check(); }
+        @Override public void halt() { check(); }
+        @Override public void pause() { check(); }
+        @Override public int write(float[] data, int n) {
+            check();
+            inWrite = true;
+            try {
+                CountDownLatch h = hold;
+                if (h != null) {
+                    // A stuck write that ignores interrupts, like a wedged audio driver.
+                    boolean done = false;
+                    while (!done) { try { done = h.await(10, TimeUnit.SECONDS); } catch (InterruptedException ignored) { } }
+                }
+                if (blockMs > 0) SystemClockSleep(blockMs);
+                if (keep) synchronized (written) { written.add(java.util.Arrays.copyOf(data, n)); }
+                writes++;
+                return n;
+            } finally {
+                inWrite = false;
+                if (released) misused = true;
+            }
+        }
+        @Override public long head() { return 0; }
+        @Override public void release() {
+            if (inWrite) misused = true;
+            releases++;
+            released = true;
+            releasedBy = Thread.currentThread();
+        }
+        private static void SystemClockSleep(int ms) { long end = System.nanoTime() + ms * 1000000L; while (System.nanoTime() < end) { try { Thread.sleep(1); } catch (InterruptedException ignored) { } } }
+    }
+
+    @Test public void playerNeverReleasesAnOutputStillInUse() throws Exception {
+        final List<FakeOutput> made = new ArrayList<>();
+        AbPlayer.Outputs real = AbPlayer.outputs;
+        AbPlayer.outputs = rate -> { FakeOutput f = new FakeOutput(rate); synchronized (made) { made.add(f); } return f; };
+        File[] files = new File[2];
+        for (int i = 0; i < 2; i++) { files[i] = new File(dir(), "stuck" + i + ".wav"); Wav.write(files[i], songLike(48000, 4, 20 + i), 24); }
+        try {
+            AbPlayer p = new AbPlayer();
+            load(p, files);
+            FakeOutput first;
+            // 1. A write that never returns on its own: clearing waits, gives up, and does not release.
+            p.play();
+            synchronized (made) { first = made.get(0); }
+            first.hold = new CountDownLatch(1);
+            long until = System.currentTimeMillis() + 3000;
+            while (!first.inWrite && System.currentTimeMillis() < until) Thread.sleep(5);
+            assertTrue("the write is stuck", first.inWrite);
+            long t0 = System.nanoTime();
+            p.clear();
+            double waited = (System.nanoTime() - t0) / 1e6;
+            Log.i(TAG, String.format(Locale.US, "clear() with a stuck write returned after %.0f ms", waited));
+            assertTrue("clear does not hang on a stuck write", waited < 5000);
+            assertFalse("an output in use is never released from outside", first.released);
+            assertEquals(1, p.lateThreads);
+            // A fresh song plays on a fresh output meanwhile.
+            load(p, files);
+            p.play();
+            Thread.sleep(200);
+            FakeOutput second;
+            synchronized (made) { assertEquals(2, made.size()); second = made.get(1); }
+            assertTrue("new output is in use", second.writes > 0);
+            // 2. The stuck write finally returns: its own thread releases its output, once.
+            first.hold.countDown();
+            until = System.currentTimeMillis() + 3000;
+            while (!first.released && System.currentTimeMillis() < until) Thread.sleep(5);
+            assertTrue("released once the write came back", first.released);
+            assertEquals(1, first.releases);
+            assertEquals("released by its playback thread", "ab-player", first.releasedBy.getName());
+            p.clear();
+            // 3. Slow writes and many interruptions: never a release during a write, never used after.
+            Random rnd = new Random(4);
+            load(p, files);
+            for (int i = 0; i < 150; i++) {
+                p.play();
+                FakeOutput now;
+                synchronized (made) { now = made.get(made.size() - 1); }
+                now.blockMs = rnd.nextInt(30);
+                Thread.sleep(rnd.nextInt(15));
+                switch (rnd.nextInt(4)) {
+                    case 0: p.pause(); break;
+                    case 1: p.releaseAudio(); break;
+                    case 2: p.seek(rnd.nextDouble()); p.select(rnd.nextInt(2)); break;
+                    default: p.clear(); load(p, files);
+                }
+            }
+            p.clear();
+            Thread.sleep(300);
+            synchronized (made) {
+                for (FakeOutput f : made) {
+                    assertFalse("output misused (released during a write, or used after release)", f.misused);
+                    assertEquals("every output released exactly once", 1, f.releases);
+                }
+            }
+            assertEquals("no playback thread left", 0, playerThreads());
+        } finally {
+            AbPlayer.outputs = real;
+            for (File f : files) f.delete();
+        }
+    }
+
+    @Test public void playerReads64BitFloatStereo() throws Exception {
+        final FakeOutput[] out = {null};
+        AbPlayer.Outputs real = AbPlayer.outputs;
+        AbPlayer.outputs = rate -> { out[0] = new FakeOutput(rate); out[0].keep = true; return out[0]; };
+        File f = new File(dir(), "f64.wav");
+        int frames = 6000;
+        ByteBuffer b = ByteBuffer.allocate(frames * 16).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < frames; i++) { b.putDouble(0.25 * Math.sin(i * 0.01)); b.putDouble(-0.5 * Math.cos(i * 0.02)); }
+        writeWav(f, 3, 64, 2, 48000, b.array());
+        try {
+            AbPlayer p = new AbPlayer();
+            p.add(new AbPlayer.Version("f64", f, -20, -6, true));
+            p.setMatched(false);
+            p.play();
+            long until = System.currentTimeMillis() + 5000;
+            while (p.isPlaying() && System.currentTimeMillis() < until) Thread.sleep(10);
+            p.clear();
+            float[] all = new float[frames * 2];
+            int at = 0;
+            synchronized (out[0].written) { for (float[] w : out[0].written) { int n = Math.min(w.length, all.length - at); System.arraycopy(w, 0, all, at, n); at += n; if (at == all.length) break; } }
+            assertTrue("whole file played", at == all.length);
+            for (int i = 0; i < frames; i++) {
+                assertEquals("left " + i, (float) (0.25 * Math.sin(i * 0.01)), all[2 * i], 1e-7f);
+                assertEquals("right " + i, (float) (-0.5 * Math.cos(i * 0.02)), all[2 * i + 1], 1e-7f);
+            }
+        } finally {
+            AbPlayer.outputs = real;
+            f.delete();
+        }
+    }
+
     private static void load(AbPlayer p, File[] files) throws IOException {
         for (int i = 0; i < files.length; i++) p.add(new AbPlayer.Version("v" + i, files[i], -14 + i, -1, i == 0));
     }
@@ -477,9 +623,15 @@ public class StabilityTest {
     }
 
     @Test public void lengthLimitIsSetFromMemory() {
-        long frames = Limits.maxFrames(app);
-        Log.i(TAG, String.format(Locale.US, "Length limit on this device: %.1f minutes at 48 kHz", frames / 48000.0 / 60));
-        assertTrue("an ordinary song always fits", frames >= Limits.FLOOR);
+        long hard = Limits.maxFrames(app);
+        Log.i(TAG, String.format(Locale.US, "Length limits on this device (large heap %d MB): tested %.2f min, hard %.2f min at 48 kHz",
+                Limits.heapMb(), Limits.tested() / 48000.0 / 60, hard / 48000.0 / 60));
+        assertTrue("the tested limit is within the hard one", Limits.tested() > 0 && Limits.tested() <= hard);
+        // The S23 Ultra's large heap (512 MB): 6:46 tested and 8:11 hard at 48 kHz.
+        Limits.set(512);
+        assertEquals(19530000, Limits.tested());
+        assertTrue(Limits.warning(48000L * 400, 48000) == null && Limits.warning(48000L * 420, 48000).contains("longer than the 6:46"));
+        Limits.maxFrames(app);
     }
 
     // Helpers -----------------------------------------------------------------------------------
