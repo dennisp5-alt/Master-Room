@@ -23,6 +23,8 @@ import android.util.Log;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.dennis.masterroom.engine.Audio;
+import com.dennis.masterroom.engine.Flac;
+import com.dennis.masterroom.engine.SourceInfo;
 import com.dennis.masterroom.engine.Listen;
 import com.dennis.masterroom.engine.Release;
 import com.dennis.masterroom.engine.Wav;
@@ -632,6 +634,81 @@ public class StabilityTest {
         assertEquals(19530000, Limits.tested());
         assertTrue(Limits.warning(48000L * 400, 48000) == null && Limits.warning(48000L * 420, 48000).contains("longer than the 6:46"));
         Limits.maxFrames(app);
+    }
+
+    // Spotify/Suno additions ---------------------------------------------------------------------
+
+    @Test public void flacExportDecodesToTheMasterOnThisPhone() throws Exception {
+        for (int bits : new int[]{16, 24}) {
+            File wav = new File(dir(), "m" + bits + ".wav"), flac = new File(dir(), "m" + bits + ".flac");
+            Wav.write(wav, songLike(48000, 6, 30 + bits), bits);
+            Release.Info info = new Release.Info();
+            info.title = "Flac Test";
+            long t0 = System.nanoTime();
+            Flac.encode(wav, flac, info);
+            Flac.verify(flac, wav);
+            Log.i(TAG, String.format(Locale.US, "PERF FLAC %d-bit 6 s encode + verify: %.0f ms, %.0f%% of the WAV", bits, (System.nanoTime() - t0) / 1e6, 100.0 * flac.length() / wav.length()));
+            SourceInfo s = new SourceInfo();
+            Audio viaPhone = Decoder.open(app, Uri.fromFile(flac), s), viaWav = Wav.read(wav);
+            assertEquals("FLAC", s.codec);
+            assertEquals(bits, s.bits);
+            assertFalse(s.lossy);
+            if (bits > 16 && s.decodedBits == 16) {
+                Log.i(TAG, "This system's FLAC decoder gave 16-bit audio from a 24-bit FLAC; the app says so");
+                Assume.assumeTrue("FLAC decoder here does not give float output", false);
+            }
+            assertEquals(viaWav.frames(), viaPhone.frames());
+            for (int i = 0; i < viaWav.frames(); i++) {
+                if (viaPhone.l[i] != viaWav.l[i] || viaPhone.r[i] != viaWav.r[i]) fail(bits + "-bit FLAC differs from the WAV at " + i);
+            }
+            assertEquals("the samples use " + bits + " bits", bits, s.usedBits);
+            wav.delete(); flac.delete();
+        }
+    }
+
+    @Test public void sourceFormatIsDetected() throws Exception {
+        File w16 = new File(dir(), "s16.wav"), w24 = new File(dir(), "s24.wav"), mp3 = new File(dir(), "s.mp3");
+        Audio a = songLike(44100, 4, 41);
+        Wav.write(w16, a, 16);
+        Wav.write(w24, Wav.read(w16), 24);
+        SourceInfo s = new SourceInfo();
+        Decoder.open(app, Uri.fromFile(w16), s);
+        assertTrue(s.words(), s.codec.equals("WAV") && s.bits == 16 && s.usedBits == 16 && s.rate == 44100 && s.channels == 2);
+        s = new SourceInfo();
+        Decoder.open(app, Uri.fromFile(w24), s);
+        assertTrue("24-bit file of 16-bit audio: " + s.words(), s.bits == 24 && s.usedBits == 16);
+        Release.mp3(w16, mp3, new Release.Info());
+        s = new SourceInfo();
+        Decoder.open(app, Uri.fromFile(mp3), s);
+        Log.i(TAG, "MP3 source reported as: " + s.words());
+        assertTrue(s.words(), s.codec.equals("MP3") && s.lossy && s.kbps >= 250 && s.kbps <= 340);
+        assertTrue("a lossy source warns", !s.notes().isEmpty() && s.notes().get(0).contains("lossy"));
+        w16.delete(); w24.delete(); mp3.delete();
+    }
+
+    @Test public void usbCheckIsSafeWithNothingPlugged() {
+        String said = Usb.describe(app);
+        Log.i(TAG, "USB output: " + said);
+        assertTrue("no bit-perfect claim", said == null || said.contains("not bit-perfect"));
+    }
+
+    @Test public void flacIsSavedWithTheSet() throws Exception {
+        ContentResolver r = app.getContentResolver();
+        wipeTestFolder(r);
+        File wav = new File(dir(), "set.wav"), flac = new File(dir(), "set.flac");
+        Wav.write(wav, songLike(48000, 4, 50), 24);
+        Release.Info info = new Release.Info();
+        info.title = "Set";
+        Flac.encode(wav, flac, info);
+        Flac.verify(flac, wav);
+        Exporter e = new Exporter(r, MediaStore.Downloads.EXTERNAL_CONTENT_URI, TEST_FOLDER);
+        e.add("set_24bit.wav", "audio/wav", out -> Release.copyTagged(wav, out, info));
+        Uri u = e.add("set_24bit.flac", "audio/flac", out -> { try (InputStream in = new java.io.FileInputStream(flac)) { byte[] b = new byte[65536]; int n; while ((n = in.read(b)) > 0) out.write(b, 0, n); } });
+        e.publish();
+        assertTrue(namesIn(r).contains("set_24bit.flac"));
+        assertTrue("saved FLAC is the checked one", java.util.Arrays.equals(java.nio.file.Files.readAllBytes(flac.toPath()), read(r, u)));
+        wipeTestFolder(r);
+        wav.delete(); flac.delete();
     }
 
     // Helpers -----------------------------------------------------------------------------------

@@ -9,6 +9,7 @@ import android.net.Uri;
 
 import com.dennis.masterroom.engine.Audio;
 import com.dennis.masterroom.engine.Pcm;
+import com.dennis.masterroom.engine.SourceInfo;
 import com.dennis.masterroom.engine.Wav;
 
 import java.io.BufferedInputStream;
@@ -39,7 +40,10 @@ final class Decoder {
     /** After the input has all gone in: this many empty waits (10 ms each) means the decoder has stalled. */
     private static final int STALL_LIMIT = 1000;
 
-    static Audio open(Context c, Uri uri) throws IOException {
+    static Audio open(Context c, Uri uri) throws IOException { return open(c, uri, null); }
+
+    /** @param info filled with what the file really is (codec, rate, bits, channels), when given */
+    static Audio open(Context c, Uri uri, SourceInfo info) throws IOException {
         try {
             AssetFileDescriptor afd = c.getContentResolver().openAssetFileDescriptor(uri, "r");
             if (afd == null) throw new IOException("Could not open that file");
@@ -54,7 +58,14 @@ final class Decoder {
                     in.reset();
                     if (got == 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F'
                             && head[8] == 'W' && head[9] == 'A' && head[10] == 'V' && head[11] == 'E') {
-                        return Wav.read(in, length >= 0 ? length : -1);
+                        Wav.Header h = new Wav.Header();
+                        Audio a = Wav.read(in, length >= 0 ? length : -1, h);
+                        if (info != null) {
+                            info.codec = "WAV"; info.rate = h.rate; info.channels = h.channels; info.bits = h.bits;
+                            info.floating = h.format == 3; info.lossy = false;
+                            info.measure(a);
+                        }
+                        return a;
                     }
                     if (got == 12 && head[0] == 'R' && head[1] == 'F' && head[2] == '6' && head[3] == '4') {
                         return Wav.read(in, -1);
@@ -63,7 +74,9 @@ final class Decoder {
             } finally {
                 afd.close();
             }
-            return decode(c, uri);
+            Audio a = decode(c, uri, info);
+            if (info != null) info.measure(a);
+            return a;
         } catch (SecurityException | FileNotFoundException e) {
             throw gone(e);
         }
@@ -91,7 +104,7 @@ final class Decoder {
         }
     }
 
-    private static Audio decode(Context c, Uri uri) throws IOException {
+    private static Audio decode(Context c, Uri uri, SourceInfo info) throws IOException {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec codec = null;
         try {
@@ -106,12 +119,25 @@ final class Decoder {
             int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
             int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
             if (channels > 2) throw multichannel(channels);
-            if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                long expected = format.getLong(MediaFormat.KEY_DURATION) * rate / 1000000L;
+            String mime = format.getString(MediaFormat.KEY_MIME);
+            long durationUs = format.containsKey(MediaFormat.KEY_DURATION) ? format.getLong(MediaFormat.KEY_DURATION) : -1;
+            if (durationUs > 0) {
+                long expected = durationUs * rate / 1000000L;
                 // Durations in headers are approximate: refuse early only when clearly over.
                 if (expected > Wav.maxFrames + rate) throw Wav.tooLong(expected, rate);
             }
-            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME));
+            int flacBits = "audio/flac".equals(mime) ? flacBits(c, uri) : 0;
+            if (info != null) {
+                info.codec = SourceInfo.mimeCodec(mime);
+                info.rate = rate; info.channels = channels;
+                info.lossy = !SourceInfo.lossless(info.codec);
+                info.bits = flacBits;
+                if (info.lossy) info.kbps = kbps(c, uri, format, durationUs);
+            }
+            codec = MediaCodec.createDecoderByType(mime);
+            // FLAC can hold 24-bit audio: ask for float output so nothing is cut to 16 bits. Other
+            // formats decode exactly as before (the decoder's own default).
+            if (flacBits > 16) format.setInteger(MediaFormat.KEY_PCM_ENCODING, ENCODING_PCM_FLOAT);
             codec.configure(format, null, null, 0);
             codec.start();
             Out out = new Out(rate);
@@ -155,6 +181,7 @@ final class Decoder {
                 }
             }
             if (out.frames == 0) throw new IOException("No audio could be decoded from that file. It may be damaged");
+            if (info != null && flacBits > 16 && out.kind == Pcm.S16) info.decodedBits = 16;
             return out.audio();
         } catch (IllegalStateException e) {
             // MediaCodec.CodecException and decoders that give up on damaged data.
@@ -168,11 +195,38 @@ final class Decoder {
         }
     }
 
+    /** Bits per sample from a FLAC file's STREAMINFO, or 0 if it cannot be read. */
+    private static int flacBits(Context c, Uri uri) {
+        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
+            byte[] h = new byte[22];
+            int got = 0;
+            while (in != null && got < h.length) { int n = in.read(h, got, h.length - got); if (n < 0) break; got += n; }
+            if (got < 22 || h[0] != 'f' || h[1] != 'L' || h[2] != 'a' || h[3] != 'C' || (h[4] & 0x7F) != 0) return 0;
+            // STREAMINFO from byte 8: block sizes (4), frame sizes (6), then 20 bits rate, 3 channels, 5 bits-1.
+            return (((h[20] & 1) << 4) | ((h[21] & 0xFF) >> 4)) + 1;
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
+    }
+
+    /** A lossy file's bit rate: from the decoder's format, else the file size over its length. */
+    private static int kbps(Context c, Uri uri, MediaFormat f, long durationUs) {
+        if (f.containsKey(MediaFormat.KEY_BIT_RATE)) return Math.round(f.getInteger(MediaFormat.KEY_BIT_RATE) / 1000f);
+        if (durationUs <= 0) return 0;
+        try (AssetFileDescriptor afd = c.getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            long bytes = afd == null ? -1 : afd.getLength();
+            return bytes <= 0 ? 0 : (int) Math.round(bytes * 8.0 / (durationUs / 1e6) / 1000);
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
+    }
+
     /** Decoded audio gathered in fixed blocks, so nothing big is allocated up front or copied as it grows. */
     static final class Out {
         private final List<float[]> ls = new ArrayList<>(), rs = new ArrayList<>();
         private float[] l, r;
-        private int at = BLOCK, kind = Pcm.S16, channels = 2, rate;
+        private int at = BLOCK, channels = 2, rate;
+        int kind = Pcm.S16;
         long frames;
         /** A frame split across two decoder buffers waits here for its other part. */
         private final ByteBuffer split = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);

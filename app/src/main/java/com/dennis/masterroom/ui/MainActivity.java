@@ -35,7 +35,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.dennis.masterroom.R;
+import com.dennis.masterroom.engine.Analysis;
 import com.dennis.masterroom.engine.Audio;
+import com.dennis.masterroom.engine.Flac;
+import com.dennis.masterroom.engine.SourceInfo;
+import com.dennis.masterroom.engine.Spotify;
 import com.dennis.masterroom.engine.Distortion;
 import com.dennis.masterroom.engine.Engineer;
 import com.dennis.masterroom.engine.Listen;
@@ -81,8 +85,11 @@ public final class MainActivity extends Activity {
         boolean saved, earlier;
         Distortion.Report report;
         String verdict = "", streaming = "", notes = "";
+        /** Highest sample (dBFS), which Spotify's Loud limiter works on; NaN for takes restored from older sessions. */
+        double peak = Double.NaN;
         Item(String name, Listen l, float[] bars, File[] files) {
             this(name, name, l.loudness.integrated, l.loudness.lra, l.truePeakDb, l.punchDb, l.midDb, l.sideDb, bars, files);
+            peak = l.peakDb;
         }
         Item(String name, String take, double lufs, double lra, double truePeak, double punch, double[] mid, double[] side, float[] bars, File[] files) {
             this.name = name; this.take = take; this.lufs = lufs; this.lra = lra; this.truePeak = truePeak; this.punch = punch;
@@ -125,7 +132,8 @@ public final class MainActivity extends Activity {
     private String lastRoute = "";
     private Button albumButton, manageButton;
     private LinearLayout dock, shelfList, previewRow, releasePanel, checkPanel, spotRows;
-    private TextView checkLine, streamLine, gapLine;
+    private TextView checkLine, streamLine, gapLine, spotifyLine, outputLine;
+    private LinearLayout spotifyPanel;
     private LinearLayout strengthRow, gapPanel;
     private Button backToTakes;
     private ImageView releaseChevron;
@@ -143,6 +151,10 @@ public final class MainActivity extends Activity {
     private static boolean matchBeforeBlind = true, saving, working, rendering, stopping, importing, openCompareNext;
     private static double[] targetMid;
     private static File sessionDir;
+    /** What the song file really is (codec, bits, rate), once it has been opened. */
+    private static SourceInfo sourceNow;
+    /** Also save a lossless FLAC of the 24-bit master. Off unless chosen. */
+    private static boolean flacOn;
     /** Something about the restored session worth saying once, over whichever screen opens. */
     private static String restoreNote;
     private static boolean commercial, cleanUpOn = true;
@@ -183,6 +195,7 @@ public final class MainActivity extends Activity {
         } catch (IllegalArgumentException ignored) { }
         commercial = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("commercial", false);
         cleanUpOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("cleanUp", true);
+        flacOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("flac", false);
         if (Streaming.phoneCodec == null) Streaming.phoneCodec = new AacCodec();
         app = getApplicationContext();
         current = this;
@@ -574,6 +587,24 @@ public final class MainActivity extends Activity {
         clean.addView(parts.segment("Clean-up off", !cleanUpOn, Look.strong, v -> setChoice("cleanUp", false)));
         strengthRow.addView(tone, Parts.line(Look.dp(48), 0));
         strengthRow.addView(clean, Parts.line(Look.dp(48), 6));
+    }
+
+    private LinearLayout flacRow;
+    private TextView flacNote;
+
+    /** WAVs and MP3 always; a lossless FLAC of the 24-bit master as well, if chosen. */
+    private void drawFlac() {
+        flacRow.removeAllViews();
+        flacRow.addView(parts.segment("WAV + MP3", !flacOn, Look.strong, v -> setFlac(false)));
+        flacRow.addView(parts.segment("Also FLAC", flacOn, Look.strong, v -> setFlac(true)));
+        flacNote.setText(flacOn ? "Adds a FLAC of the 24-bit master at its own sample rate: the same samples, about two thirds of the size. Spotify needs one high-quality file (WAV or FLAC), not both."
+                : "Always saved: 24-bit WAV at the song's own rate, 16-bit 44.1 kHz WAV, 320 kbps MP3 and the session sheet.");
+    }
+
+    private void setFlac(boolean on) {
+        flacOn = on;
+        getSharedPreferences("choices", MODE_PRIVATE).edit().putBoolean("flac", on).apply();
+        drawFlac();
     }
 
     private void setChoice(String key, boolean on) {
@@ -1108,8 +1139,9 @@ public final class MainActivity extends Activity {
         measuredNow = null;
         Thread t = new Thread(() -> {
             try {
-                Audio a = Decoder.open(app, uri);
-                final String meta = trackMeta(a);
+                final SourceInfo info = new SourceInfo();
+                Audio a = Decoder.open(app, uri, info);
+                final String meta = trackMeta(a) + "  " + info.words();
                 final String tooLong = Limits.warning(a.frames(), a.rate);
                 Listen l = Listen.to(a);
                 final float[] levels = Spectrum.fastLevels(a, l.loudness.integrated);
@@ -1117,9 +1149,13 @@ public final class MainActivity extends Activity {
                 main.post(() -> {
                     if (token != measureToken) return;
                     setMeta(meta);
+                    sourceNow = info;
                     if (tooLong != null) {
                         statusNow = tooLong;
                         ui(x -> { x.statusLine.setText(statusNow); Toast.makeText(x, tooLong, Toast.LENGTH_LONG).show(); });
+                    } else if (info.lossy) {
+                        statusNow = info.notes().get(0);
+                        ui(x -> { x.statusLine.setText(statusNow); Toast.makeText(x, "Lossy " + info.codec + " source: a WAV of this song would master better. Mastering it still works.", Toast.LENGTH_LONG).show(); });
                     }
                     measuredNow = l;
                     songLevels = levels;
@@ -1270,6 +1306,9 @@ public final class MainActivity extends Activity {
         previewNote = parts.text("Rough preview of a typical device, not a measurement. Your files are not changed.", Look.body, 12, Look.DIM);
         previewNote.setVisibility(View.GONE);
         match.addView(previewNote, Parts.line(Parts.WRAP, 6));
+        outputLine = parts.text("", Look.body, 12, Look.DIM);
+        outputLine.setVisibility(View.GONE);
+        match.addView(outputLine, Parts.line(Parts.WRAP, 6));
 
         LinearLayout columns = parts.row();
         columns.setPadding(Look.dp(12), 0, Look.dp(12), 0);
@@ -1308,6 +1347,14 @@ public final class MainActivity extends Activity {
         checkPanel.addView(spotRows, Parts.line(Parts.WRAP, 4));
         streamLine = parts.text("", Look.body, 13, Look.DIM);
         checkPanel.addView(streamLine, Parts.line(Parts.WRAP, 8));
+
+        // Kept apart from the level-matched comparison above: this only estimates, it plays nothing.
+        spotifyPanel = parts.panel(10, column);
+        spotifyPanel.addView(parts.label("SPOTIFY ESTIMATE"));
+        spotifyLine = parts.text("", Look.mono, 13, Look.TEXT);
+        spotifyPanel.addView(spotifyLine, Parts.line(Parts.WRAP, 6));
+        TextView spotifyNote = parts.text(Reports.spotifyNote(), Look.body, 12, Look.DIM);
+        spotifyPanel.addView(spotifyNote, Parts.line(Parts.WRAP, 6));
 
         LinearLayout blindPanel = parts.panel(10, column);
         LinearLayout blindTop = parts.row();
@@ -1349,6 +1396,12 @@ public final class MainActivity extends Activity {
         yearField = parts.field(releasePanel, "YEAR", prefs.getString("year", ""), 8);
         trackField = parts.field(releasePanel, "TRACK NUMBER", "", 8);
         isrcField = parts.field(releasePanel, "ISRC", "", 8);
+        releasePanel.addView(parts.label("FILES"), Parts.line(Parts.WRAP, 10));
+        flacRow = parts.row();
+        releasePanel.addView(flacRow, Parts.line(Look.dp(48), 6));
+        flacNote = parts.text("", Look.body, 12, Look.DIM);
+        releasePanel.addView(flacNote, Parts.line(Parts.WRAP, 6));
+        drawFlac();
         column.addView(releasePanel, Parts.line(Parts.WRAP, 6));
 
         takeButton = parts.gold("PICK A TAKE", v -> saveSelected());
@@ -1571,6 +1624,9 @@ public final class MainActivity extends Activity {
         }
         wave.setMarks(marks, serious);
         drawGap(item, hide);
+        // Blind: numbers would give the takes away, so the estimate waits too.
+        spotifyPanel.setVisibility(hide || item == null ? View.GONE : View.VISIBLE);
+        if (item != null && !hide) spotifyLine.setText(Spotify.summary(item.lufs, item.truePeak, Double.isNaN(item.peak) ? item.truePeak : item.peak));
         streamLine.setVisibility(item == null || item.streaming.isEmpty() ? View.GONE : View.VISIBLE);
         if (item == null) return;
         streamLine.setText(item.streaming);
@@ -1748,8 +1804,13 @@ public final class MainActivity extends Activity {
             // Follow headphones being connected or removed.
             if (++routeTick >= 10) {
                 routeTick = 0;
-                String route = onPhoneSpeaker() + " " + wornBuds();
-                if (!route.equals(lastRoute)) { lastRoute = route; applyPreview(); drawPreview(); }
+                String usb = Usb.describe(this);
+                String route = onPhoneSpeaker() + " " + wornBuds() + " " + usb;
+                if (!route.equals(lastRoute)) {
+                    lastRoute = route; applyPreview(); drawPreview();
+                    outputLine.setVisibility(usb == null ? View.GONE : View.VISIBLE);
+                    if (usb != null) outputLine.setText(usb);
+                }
             }
         }
         main.postDelayed(this::tick, 100);
@@ -1939,6 +2000,7 @@ public final class MainActivity extends Activity {
         final Target target = currentTarget();
         final Uri uri = songUri;
         final String songNow = song;
+        final SourceInfo knownSource = sourceNow;
         final Stems.Set stems = stemSet;
         final double[] stemLevels = stemDb.clone();
         final boolean[] stemsMuted = stemMute.clone();
@@ -1986,8 +2048,9 @@ public final class MainActivity extends Activity {
                 deleteAll(dir);
                 dir.mkdirs();
                 status("Opening the song");
+                final SourceInfo info = stems != null ? null : same && knownSource != null ? knownSource : new SourceInfo();
                 Audio in = stems != null ? Stems.mix(stems, null, null)
-                        : same ? Wav.read(new File(sessionDir, "source.wav")) : Decoder.open(app, uri);
+                        : same ? Wav.read(new File(sessionDir, "source.wav")) : Decoder.open(app, uri, info);
                 File sourceFile = new File(dir, "source.wav");
                 Wav.write(sourceFile, in, 24);
                 List<Engineer.Recipe> recipes = new ArrayList<>();
@@ -2009,8 +2072,12 @@ public final class MainActivity extends Activity {
                         if (showing) { current.statusLine.setText(step); current.progress.setProgress(overall); current.lightPath(runningStage); }
                     });
                 };
-                final String meta = trackMeta(in);
+                final String meta = trackMeta(in) + (info != null && !info.codec.isEmpty() ? "  " + info.words() : "");
                 float[] sourceBars = WaveView.measure(in, BARS);
+                // Measured the same way as each master, for the before/after lines on the sheet.
+                status("Measuring the source");
+                final Analysis.Profile sourceProfile = Analysis.of(in);
+                final int sourceRate = in.rate;
                 // With stems the source stays the song as it came, and the balanced mix is mastered.
                 Listen asItCame = null;
                 if (stems != null) {
@@ -2038,22 +2105,29 @@ public final class MainActivity extends Activity {
                 sourceItem.streaming = session.noise;
                 made.add(sourceItem);
                 List<Engineer.Result> results = new ArrayList<>();
+                StringBuilder takeReports = new StringBuilder();
                 for (Engineer.Recipe take : recipes) {
                     takeIndex[0]++;
                     Engineer.Result r = Engineer.master(session, take, asked, bar);
                     float[] bars = WaveView.measure(r.master, BARS);
+                    Analysis.Profile masterProfile = Analysis.of(r.master);
                     status(take.label + ": writing the files");
                     File[] files = Engineer.deliver(r, dir, name + "_" + take.label);
                     r.master = null;
+                    // The delivery check reads the 16-bit file back, as a player would get it.
+                    status(take.label + ": checking the saved files");
+                    Listen cd = Listen.to(Wav.read(files[1]));
+                    takeReports.append(Reports.take(take.label, r.after, sourceRate, cd, asked, r.ceilingDb, r.streaming, sourceProfile, masterProfile));
                     results.add(r);
                     Item done = new Item(take.label, r.after, bars, files);
                     done.report = r.distortion;
                     done.verdict = r.verdict;
-                    done.streaming = r.streaming.verdict();
+                    done.streaming = Streaming.describe(r.streaming, r.after.truePeakDb);
                     made.add(done);
                 }
                 session.release();
                 final String text = Engineer.sheet(session, results) + albumCheck(results)
+                        + Reports.source(info, before, sourceProfile, stems != null) + takeReports
                         + String.format(Locale.US, "%nFinished in %.1f minutes", (System.nanoTime() - t0) / 60e9);
                 for (Item i : made) i.notes = text;
                 // Only now do the old takes move aside, so stopping loses nothing.
@@ -2087,8 +2161,10 @@ public final class MainActivity extends Activity {
                 // On storage before "done" is said: a process killed the moment after still has this round.
                 String notKept = null;
                 try {
-                    RoundStore.save(roundFile(), roundOf(all, songNow, uri, meta, settings, text, asked, session.sourceFlatPeaks,
-                            new double[]{target.punchDb, target.widthDb, target.lowEndDb}, target.midDb));
+                    RoundStore.Round round = roundOf(all, songNow, uri, meta, settings, text, asked, session.sourceFlatPeaks,
+                            new double[]{target.punchDb, target.widthDb, target.lowEndDb}, target.midDb);
+                    round.source = info == null ? "" : info.store();
+                    RoundStore.save(roundFile(), round);
                 } catch (IOException | RuntimeException e) {
                     notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 }
@@ -2098,6 +2174,7 @@ public final class MainActivity extends Activity {
                     refPunch = target.punchDb; refWidth = target.widthDb; refLow = target.lowEndDb;
                     roundLabel = settings;
                     masteredSong = song;
+                    if (info != null) sourceNow = info;
                     items.clear(); order.clear(); selected = 0;
                     working = false;
                     rendering = false;
@@ -2210,13 +2287,22 @@ public final class MainActivity extends Activity {
                 RenderService.update(app, "Saving " + chosen.name, -1);
                 File mp3 = new File(sessionDir, base + "_320k.mp3");
                 File notes = new File(sessionDir, base + "_session.txt");
+                File flac = new File(sessionDir, base + "_24bit.flac");
+                final boolean withFlac = flacOn;
                 Exporter export = new Exporter(app.getContentResolver());
                 try {
                     Release.mp3(chosen.files[1], mp3, info);
+                    if (withFlac) {
+                        RenderService.update(app, "Saving " + chosen.name + ": FLAC", -1);
+                        Flac.encode(chosen.files[0], flac, info);
+                        // Only offered once it decodes back to the WAV exactly, with its MD5 right.
+                        Flac.verify(flac, chosen.files[0]);
+                    }
                     try (PrintWriter w = new PrintWriter(new FileWriter(notes))) { w.print(chosen.notes.isEmpty() ? sheet : chosen.notes); }
                     export.add(base + "_24bit.wav", "audio/wav", out -> Release.copyTagged(chosen.files[0], out, info));
                     export.add(base + "_16bit_44k.wav", "audio/wav", out -> Release.copyTagged(chosen.files[1], out, info));
                     export.add(mp3.getName(), "audio/mpeg", out -> copy(mp3, out));
+                    if (withFlac) export.add(flac.getName(), "audio/flac", out -> copy(flac, out));
                     export.add(notes.getName(), "text/plain", out -> copy(notes, out));
                     export.publish();
                 } catch (IOException | RuntimeException e) {
@@ -2225,6 +2311,7 @@ public final class MainActivity extends Activity {
                 } finally {
                     mp3.delete();
                     notes.delete();
+                    flac.delete();
                 }
                 addToAlbum(chosen);
                 // The files are out. Now the session notes the take as saved, on storage, before saying so.
@@ -2235,7 +2322,7 @@ public final class MainActivity extends Activity {
                 } catch (IOException | RuntimeException e) {
                     notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 }
-                final String said = notKept == null ? "Saved to Download/Master Room"
+                final String said = notKept == null ? (withFlac ? "Saved to Download/Master Room, with a checked FLAC" : "Saved to Download/Master Room")
                         : "Saved to Download/Master Room. The session could not note it (" + notKept + ")";
                 main.post(() -> {
                     saving = false;
@@ -2306,11 +2393,13 @@ public final class MainActivity extends Activity {
         r.sheet = sheetText; r.level = lvl; r.flat = flat;
         r.refs = refs;
         r.target = target;
+        SourceInfo known = sourceNow;
+        r.source = known == null ? "" : known.store();
         for (Item i : list) {
             if (i.files == null && !"Source".equals(i.take)) continue;
             RoundStore.Entry e = new RoundStore.Entry();
             e.name = i.name; e.take = i.take; e.lufs = i.lufs; e.lra = i.lra; e.truePeak = i.truePeak; e.punch = i.punch;
-            e.mid = i.mid; e.side = i.side; e.bars = i.bars; e.files = i.files == null ? null : i.files.clone();
+            e.mid = i.mid; e.side = i.side; e.bars = i.bars; e.files = i.files == null ? null : i.files.clone(); e.peak = i.peak;
             e.saved = i.saved; e.earlier = i.earlier; e.verdict = i.verdict; e.streaming = i.streaming; e.notes = i.notes; e.report = i.report;
             r.items.add(e);
         }
@@ -2329,6 +2418,7 @@ public final class MainActivity extends Activity {
         for (RoundStore.Entry e : r.items) {
             Item i = new Item(e.name, e.take, e.lufs, e.lra, e.truePeak, e.punch, e.mid, e.side, e.bars, e.files);
             i.saved = e.saved; i.earlier = e.earlier; i.verdict = e.verdict; i.streaming = e.streaming; i.notes = e.notes; i.report = e.report;
+            i.peak = e.peak;
             try {
                 player.add(new AbPlayer.Version(i.name, i.files == null ? source : i.files[0], i.lufs, i.truePeak, i.report != null && !i.earlier));
                 list.add(i);
@@ -2352,6 +2442,7 @@ public final class MainActivity extends Activity {
         Access.releaseAllBut(app, songUri);
         if (songUri != null) checkStillThere(songUri, source.isFile());
         metaNow = r.meta;
+        sourceNow = SourceInfo.parse(r.source);
         roundLabel = r.label;
         sheet = r.sheet;
         level = r.level;

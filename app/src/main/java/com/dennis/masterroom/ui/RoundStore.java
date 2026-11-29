@@ -30,6 +30,8 @@ final class RoundStore {
     static final class Entry {
         String name, take, verdict = "", streaming = "", notes = "";
         double lufs, lra, truePeak, punch;
+        /** Highest sample (dBFS); NaN when stored by a version before it was kept. */
+        double peak = Double.NaN;
         double[] mid, side;
         float[] bars;
         File[] files;
@@ -39,6 +41,8 @@ final class RoundStore {
 
     static final class Round {
         String song = "", uri = "", meta = "", label = "", sheet = "";
+        /** What the source file is (SourceInfo.store()); empty for older sessions and stems. */
+        String source = "";
         double level = -14;
         double[] refs = {Double.NaN, Double.NaN, Double.NaN};
         double[] target;
@@ -62,12 +66,14 @@ final class RoundStore {
         p.setProperty("refs", r.refs[0] + "," + r.refs[1] + "," + r.refs[2]);
         if (r.target != null) p.setProperty("target", csv(r.target));
         p.setProperty("flat", Integer.toString(r.flat));
+        p.setProperty("source", nz(r.source));
         for (int n = 0; n < r.items.size(); n++) {
             Entry i = r.items.get(n);
             String k = "item." + n + ".";
             p.setProperty(k + "name", nz(i.name));
             p.setProperty(k + "take", nz(i.take));
             p.setProperty(k + "numbers", i.lufs + "," + i.lra + "," + i.truePeak + "," + i.punch);
+            if (!Double.isNaN(i.peak)) p.setProperty(k + "peak", Double.toString(i.peak));
             p.setProperty(k + "mid", csv(i.mid));
             p.setProperty(k + "side", csv(i.side));
             StringBuilder bars = new StringBuilder();
@@ -136,6 +142,7 @@ final class RoundStore {
         r.meta = p.getProperty("meta", "");
         r.label = p.getProperty("label", "");
         r.sheet = p.getProperty("sheet", "");
+        r.source = p.getProperty("source", "");
         r.level = finite(parseDouble(p.getProperty("level"), -14), -14);
         r.flat = parseInt(p.getProperty("flat"), 0);
         try {
@@ -169,6 +176,7 @@ final class RoundStore {
         if (v.length != 4) throw new IllegalArgumentException("numbers");
         i.lufs = v[0]; i.lra = v[1]; i.truePeak = v[2]; i.punch = v[3];
         if (Double.isNaN(i.lufs) || Double.isInfinite(i.lufs) || Double.isNaN(i.truePeak)) throw new IllegalArgumentException("level");
+        i.peak = parseDouble(p.getProperty(k + "peak"), Double.NaN);
         i.mid = numbers(need(p, k + "mid"));
         i.side = numbers(need(p, k + "side"));
         if (i.mid.length == 0 || i.mid.length != i.side.length) throw new IllegalArgumentException("bands");
