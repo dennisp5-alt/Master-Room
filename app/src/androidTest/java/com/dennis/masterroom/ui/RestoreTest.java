@@ -1,0 +1,89 @@
+package com.dennis.masterroom.ui;
+
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.junit.runners.JUnit4;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.Properties;
+
+/**
+ * Run each method in a fresh process, after the smoke test has left a session behind and the app
+ * has been force-stopped (tools/run_smoke.sh does this): that is a process death, as Android does
+ * to an app in the background.
+ */
+@RunWith(JUnit4.class)
+public class RestoreTest {
+    private final Instrumentation ins = InstrumentationRegistry.getInstrumentation();
+    private final Context app = ins.getTargetContext();
+
+    @Test public void comesBackAfterProcessDeath() throws Exception {
+        Activity a = launch();
+        assertTrue("masters come back after the process was killed", waitFor(a, "LEVEL MATCH", 30000));
+        a.finish();
+    }
+
+    @Test public void damagedSessionStillOpens() throws Exception {
+        File base = app.getExternalFilesDir(null), store = new File(base, "masters.properties");
+        assertTrue("a session was left by the earlier run", store.isFile());
+        Properties p = new Properties();
+        try (FileInputStream in = new FileInputStream(store)) { p.load(in); }
+        int count = Integer.parseInt(p.getProperty("count"));
+        assertTrue(count >= 3);
+        // One take's file deleted, another take's numbers damaged, the song moved away for good.
+        String files = p.getProperty("item.1.files");
+        new File(files.split("\\|")[1]).delete();
+        p.setProperty("item.2.numbers", "not,numbers,at,all");
+        p.setProperty("uri", "content://com.android.externalstorage.documents/document/primary%3AMusic%2Fgone.wav");
+        try (FileOutputStream out = new FileOutputStream(store)) { p.store(out, null); }
+        new File(store.getPath() + ".bak").delete();
+
+        Activity a = launch();
+        assertTrue("it says what could not come back", waitFor(a, "could not be brought back", 10000));
+        assertTrue("the remaining masters still come back", waitFor(a, "LEVEL MATCH", 30000));
+        a.finish();
+    }
+
+    private Activity launch() {
+        Intent launch = new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Activity a = ins.startActivitySync(launch);
+        ins.waitForIdleSync();
+        return a;
+    }
+
+    private boolean waitFor(Activity a, String text, long ms) {
+        long end = SystemClock.uptimeMillis() + ms;
+        while (SystemClock.uptimeMillis() < end) {
+            final boolean[] found = {false};
+            ins.runOnMainSync(() -> found[0] = has(a.getWindow().getDecorView(), text));
+            if (found[0]) return true;
+            SystemClock.sleep(250);
+        }
+        return false;
+    }
+
+    private static boolean has(View v, String text) {
+        if (v.getVisibility() != View.VISIBLE) return false;
+        if (v instanceof TextView && ((TextView) v).getText().toString().contains(text)) return true;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) if (has(g.getChildAt(i), text)) return true;
+        }
+        return false;
+    }
+}

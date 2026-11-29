@@ -1,14 +1,40 @@
 #!/usr/bin/env bash
-# Installs the app and its test on the running emulator, runs the flow, collects screenshots.
+# Installs the app and its tests on the running emulator and runs, in order:
+#   1. StabilityTest: decoding, AAC, saving, playback stress, the service (notifications allowed)
+#   2. the same service check with notifications refused
+#   3. UiSmokeTest: the whole flow on the real screens, with screenshots
+#   4. RestoreTest after force-stopping the app (a process death), then again with a damaged session
+# Every run must pass; results and logcat go to ui-screens/.
 set -u
 APK=app/build/outputs/apk
 PKG=com.dennis.masterroom.trial
+RUNNER="$PKG.test/androidx.test.runner.AndroidJUnitRunner"
 mkdir -p ui-screens
 adb install -r "$APK/debug/app-debug.apk"
 adb install -r "$APK/androidTest/debug/app-debug-androidTest.apk"
+fails=0
+run() {
+  local name="$1"; shift
+  echo "=== $name" | tee -a ui-screens/result.txt
+  adb shell am instrument -w -r "$@" "$RUNNER" > "ui-screens/$name.txt" 2>&1
+  cat "ui-screens/$name.txt" >> ui-screens/result.txt
+  grep -E "^OK \(" "ui-screens/$name.txt" || { echo "FAILED: $name"; tail -40 "ui-screens/$name.txt"; fails=$((fails+1)); }
+}
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 adb logcat -c
-adb shell am instrument -w -r "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee ui-screens/result.txt
+run stability -e class com.dennis.masterroom.ui.StabilityTest
+adb shell am force-stop "$PKG"
+adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS || true
+run service-no-notifications -e class com.dennis.masterroom.ui.StabilityTest#serviceStoppedBeforeItStartsDoesNotCrash
+adb shell am force-stop "$PKG"
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
+run smoke -e class com.dennis.masterroom.UiSmokeTest
 adb pull "/sdcard/Android/data/$PKG/files/screens/." ui-screens/ || true
-adb logcat -d -t 1500 > ui-screens/logcat.txt || true
-grep -q "^OK (1 test)" ui-screens/result.txt
+adb shell am force-stop "$PKG"
+run restore -e class com.dennis.masterroom.ui.RestoreTest#comesBackAfterProcessDeath
+adb shell am force-stop "$PKG"
+run restore-damaged -e class com.dennis.masterroom.ui.RestoreTest#damagedSessionStillOpens
+adb logcat -d -s StabilityTest:I > ui-screens/measurements.txt || true
+adb logcat -d -t 3000 > ui-screens/logcat.txt || true
+echo "runs failed: $fails"
+test "$fails" = 0
