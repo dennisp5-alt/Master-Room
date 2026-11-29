@@ -1,10 +1,13 @@
 import com.dennis.masterroom.engine.*;
 import java.util.*;
 
-/** Masters a 3:44 song on a tight memory limit, from one file or stems. Run with: java -Xmx300m -Xmn8m -XX:+UseSerialGC MemoryCheck -14 [stems] */
+/**
+ * Masters a 3:44 song on a tight memory limit, from one file or stems. Run with: java -Xmx300m -Xmn8m -XX:+UseSerialGC MemoryCheck -14 [stems]
+ * -Dseconds=N and -Drate=R change the song's length and sample rate, to find how long a song fits a given heap.
+ */
 public final class MemoryCheck {
     public static void main(String[] a) throws Exception {
-        int rate = 48000, n = 224 * rate;
+        int rate = Integer.getInteger("rate", 48000), n = Integer.getInteger("seconds", 224) * rate;
         Audio song = new Audio(n, rate);
         Random r = new Random(5);
         double lowL = 0, lowR = 0;
@@ -48,6 +51,10 @@ public final class MemoryCheck {
             out.master = null;
         }
         s.release();
+        long peak = 0;
+        for (java.lang.management.MemoryPoolMXBean pool : java.lang.management.ManagementFactory.getMemoryPoolMXBeans())
+            if (pool.getType() == java.lang.management.MemoryType.HEAP) peak += pool.getPeakUsage().getUsed();
+        System.out.printf(Locale.US, "peak heap %.0f MB%n", peak / 1048576.0);
         System.out.println("MEMORY_CHECK_PASS");
     }
 }
