@@ -64,19 +64,21 @@ Phone length limits. Memory was measured as the smallest heap that completes a m
 - 3:44 at 48 kHz fails at 215 MB and works at 250 MB.
 - 7:28 at 48 kHz fails at 420 MB and works at 470 MB.
 
-That is about 30 MB plus 1 MB per 48,900 frames. From the phone's own large heap (`largeHeap` stays on):
+That is about 30 MB plus 1 MB per 48,900 frames at −14 LUFS. Louder targets need more, because the distortion check works harder. At −10, a 3:44 song fails at 280 MB, 5:50 works in 464 MB and 6:46 doesn't, which comes to about 1 MB per 36,000 frames. Louder targets therefore have their own limits, checked when you press Master It. From the phone's own large heap (`largeHeap` stays on):
 - **Tested limit:** (heap − 48 MB for the screens − 30 MB) × 45,000 frames, an 8% margin. CI masters a song exactly this long, from one file and from stems, in 464 MB.
 - **Hard limit:** (heap − 30 MB) × 48,900 frames. Longer files are refused when opened.
 - **Between the two:** the song is tried with a warning. If memory runs out, the app says so and keeps the session.
 
 On a 512 MB large heap (expected on the Galaxy S23 Ultra; the app reads the real figure at start):
 
-| Sample rate | Tested | Hard |
-|---|---|---|
-| 44.1 kHz | 7:22 | 8:54 |
-| 48 kHz | 6:46 | 8:11 |
-| 96 kHz | 3:23 | 4:05 |
-| 192 kHz | 1:41 | 2:02 |
+| Sample rate | Tested at −14 | Hard at −14 | Tested louder (−12 to −10) | Hard louder |
+|---|---|---|---|---|
+| 44.1 kHz | 7:22 | 8:54 | 5:47 | 6:57 |
+| 48 kHz | 6:46 | 8:11 | 5:19 | 6:24 |
+| 96 kHz | 3:23 | 4:05 | 2:39 | 3:12 |
+| 192 kHz | 1:41 | 2:02 | 1:19 | 1:36 |
+
+For louder targets the tested limit is (heap − 48) MB × 33,000 frames and the hard limit is heap × 36,000 frames. CI also masters a 5:19 song at −10 in 464 MB. A song past a hard limit is refused when Master It is pressed, with the reason (at −10 it may say that −14 fits).
 
 No minimum is promised. A phone with a smaller heap gets a shorter limit.
 
@@ -94,7 +96,7 @@ No minimum is promised. A phone with a smaller heap gets a shorter limit.
   - A lossless copy of the 24-bit master at its own sample rate.
   - Encoded in Java and checked against the WAV sample for sample before it's saved.
   - `FlacChecks` runs our decoder, ffmpeg and `flac -t`.
-- **Source format:** codec, rate, declared bits and the bits the samples really use. A 16-bit song in a 24-bit file is flagged. MP3 sources get a warning but can still be mastered. 24-bit FLAC sources are decoded as float.
+- **Source format:** codec, rate, declared bits and the bits the samples really use. A 16-bit song in a 24-bit file is flagged. MP3 sources get a warning but can still be mastered. FLAC sources are read by the app's own decoder, sample for sample, on every phone (some Android versions hand FLAC over as already-decoded 16-bit PCM).
 - **Measurements, before and after:**
   - Short-term loudness across the song, and loud against quiet passages (verse against chorus).
   - Presence and sibilance balance.

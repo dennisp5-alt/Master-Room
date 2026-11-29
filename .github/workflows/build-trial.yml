@@ -42,7 +42,9 @@ jobs:
           java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=406 -cp build/host MemoryCheck -14 | tee -a memory.txt
           java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=406 -cp build/host MemoryCheck -14 stems | tee -a memory.txt
           java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=96000 -Dseconds=203 -cp build/host MemoryCheck -14 | tee -a memory.txt
-          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 6
+          # Louder targets need more memory: their own tested length (5:19 at 48 kHz) at -10 LUFS.
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=319 -cp build/host MemoryCheck -10 | tee -a memory.txt
+          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 7
       - name: Stability checks (WAV files, working copies, saved sessions)
         run: |
           javac -nowarn -encoding UTF-8 -cp build/host -d build/host tools/check/WavChecks.java app/src/main/java/com/dennis/masterroom/ui/RoundStore.java tools/check/com/dennis/masterroom/ui/SessionChecks.java
