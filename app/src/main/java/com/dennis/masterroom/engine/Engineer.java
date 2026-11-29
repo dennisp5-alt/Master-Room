@@ -88,13 +88,16 @@ public final class Engineer {
         Listen preparedTone;
         /** The shared work waits on storage, as each take needs it only at the start. */
         void keep(Audio a) {
+            release();
             try {
-                prepared = File.createTempFile("prepared", ".raw");
-                prepared.deleteOnExit();
+                File dir = workDir();
+                prepared = File.createTempFile(WORK_PREFIX, WORK_SUFFIX, dir);
+                synchronized (LIVE) { LIVE.add(prepared.getAbsoluteFile()); }
                 frames = a.frames();
                 rate = a.rate;
                 a.store(prepared);
             } catch (java.io.IOException e) {
+                release();
                 throw new IllegalStateException("Not enough free storage on this phone", e);
             }
         }
@@ -105,9 +108,57 @@ public final class Engineer {
                 throw new IllegalStateException("The working copy could not be read back", e);
             }
         }
-        /** Frees the working copy once every take is rendered. */
-        public void release() { if (prepared != null) prepared.delete(); prepared = null; }
+        /** The working copy on storage, for the checks. */
+        File preparedFile() { return prepared; }
+        /** Frees the working copy once every take is rendered. Safe to call more than once. */
+        public void release() {
+            File f = prepared;
+            prepared = null;
+            if (f == null) return;
+            f.delete();
+            synchronized (LIVE) { LIVE.remove(f.getAbsoluteFile()); }
+        }
     }
+
+    // Working copies --------------------------------------------------------------------------
+    private static final String WORK_PREFIX = "mr-prepared-", WORK_SUFFIX = ".raw";
+    /** Working copies of sessions still in use in this process: never cleaned up from under them. */
+    private static final java.util.Set<File> LIVE = new java.util.HashSet<>();
+    /**
+     * Where working copies go. The phone points this at its own cache folder; left unset it is the
+     * system temporary folder. Each copy has its own unique name.
+     */
+    public static volatile File workDir;
+    private static final long STALE_MS = 6 * 3600 * 1000L;
+
+    static File workDir() {
+        File d = workDir;
+        if (d == null) d = new File(System.getProperty("java.io.tmpdir", "."));
+        if (!d.isDirectory() && !d.mkdirs() && !d.isDirectory()) throw new IllegalStateException("No working folder: " + d);
+        return d;
+    }
+
+    /**
+     * Removes working copies left behind by a crash or a killed process: only Master Room's own,
+     * never one a session in this process still holds, and only once older than olderThanMs.
+     * Returns how many were removed.
+     */
+    public static int cleanStale(long olderThanMs) {
+        File[] found = workDir().listFiles((d, n) -> (n.startsWith(WORK_PREFIX) || n.startsWith("prepared")) && n.endsWith(WORK_SUFFIX));
+        if (found == null) return 0;
+        long now = System.currentTimeMillis();
+        int removed = 0;
+        for (File f : found) {
+            boolean live;
+            synchronized (LIVE) { live = LIVE.contains(f.getAbsoluteFile()); }
+            if (live || now - f.lastModified() < olderThanMs) continue;
+            if (f.delete()) removed++;
+        }
+        return removed;
+    }
+
+    /** How many working copies this process holds now, for the checks. */
+    static int liveCopies() { synchronized (LIVE) { return LIVE.size(); } }
 
     public static final class Result {
         public Recipe take;
@@ -145,8 +196,7 @@ public final class Engineer {
     public static Session prepare(Audio[] holder, Target target, double askedLufs, Options options, Progress p) {
         Audio in = holder[0];
         holder[0] = null;
-        File[] stale = new File(System.getProperty("java.io.tmpdir", ".")).listFiles((d, n) -> n.startsWith("prepared") && n.endsWith(".raw"));
-        if (stale != null) for (File f : stale) f.delete();
+        cleanStale(STALE_MS);
         if (in.seconds() < 5) throw new IllegalArgumentException("That file is too short to master");
         Session s = new Session();
         s.target = target;
@@ -465,22 +515,26 @@ public final class Engineer {
             } else {
                 best = null;
             }
-            Rendered now = render(pre, preLoud, tryGain, robust, ceiling, take, true, calm);
-            if (round == 0 && asked - now.lufs > 0.08) {
-                double got = now.lufs;
-                now = null;
-                tryGain = Math.min(most, tryGain + Math.min(0.6, (asked - got) / 0.6));
+            Rendered now;
+            Distortion.Report again;
+            try {
                 now = render(pre, preLoud, tryGain, robust, ceiling, take, true, calm);
+                if (round == 0 && asked - now.lufs > 0.08) {
+                    double got = now.lufs;
+                    now = null;
+                    tryGain = Math.min(most, tryGain + Math.min(0.6, (asked - got) / 0.6));
+                    now = render(pre, preLoud, tryGain, robust, ceiling, take, true, calm);
+                }
+                again = Distortion.check(reference, tryGain, now.audio);
+                // Giving up level is only worth it if it actually removes spots.
+                if (again.audible >= report.audible && round > 0) {
+                    now = null;
+                    best.audio = saved.load();
+                    break;
+                }
+            } finally {
+                if (saved != null) saved.release();
             }
-            Distortion.Report again = Distortion.check(reference, tryGain, now.audio);
-            // Giving up level is only worth it if it actually removes spots.
-            if (again.audible >= report.audible && round > 0) {
-                now = null;
-                best.audio = saved.load();
-                saved.release();
-                break;
-            }
-            if (saved != null) saved.release();
             best = now;
             gain = tryGain;
             report = again;

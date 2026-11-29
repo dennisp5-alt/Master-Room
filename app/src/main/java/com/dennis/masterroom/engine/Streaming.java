@@ -47,7 +47,7 @@ public final class Streaming {
         try {
             Audio piece = Resample.to(loudest(master), 44100);
             double lufs = Loudness.measure(piece).integrated;
-            File wav = File.createTempFile("streaming", ".wav"), mp3 = File.createTempFile("streaming", ".mp3");
+            File wav = File.createTempFile("mr-streaming-", ".wav", Engineer.workDir()), mp3 = File.createTempFile("mr-streaming-", ".mp3", Engineer.workDir());
             try {
                 Wav.write(wav, piece, 16);
                 for (int kbps : new int[]{320, 128}) {
