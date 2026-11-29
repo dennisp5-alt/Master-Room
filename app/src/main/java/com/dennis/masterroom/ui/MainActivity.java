@@ -153,8 +153,8 @@ public final class MainActivity extends Activity {
     private static File sessionDir;
     /** What the song file really is (codec, bits, rate), once it has been opened. */
     private static SourceInfo sourceNow;
-    /** Also save a lossless FLAC of the 24-bit master. Off unless chosen. */
-    private static boolean flacOn;
+    /** Lossless delivery preference: FLAC, WAV, or both (session report always). */
+    private static ExportFormat exportFormat = ExportFormat.FLAC;
     /** Something about the restored session worth saying once, over whichever screen opens. */
     private static String restoreNote;
     private static boolean commercial, cleanUpOn = true;
@@ -195,7 +195,9 @@ public final class MainActivity extends Activity {
         } catch (IllegalArgumentException ignored) { }
         commercial = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("commercial", false);
         cleanUpOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("cleanUp", true);
-        flacOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("flac", false);
+        SharedPreferences choices = getSharedPreferences("choices", MODE_PRIVATE);
+        exportFormat = ExportFormat.restore(choices.getString("exportFormat", null),
+                choices.getBoolean("flac", false));
         if (Streaming.phoneCodec == null) Streaming.phoneCodec = new AacCodec();
         app = getApplicationContext();
         current = this;
@@ -592,19 +594,24 @@ public final class MainActivity extends Activity {
     private LinearLayout flacRow;
     private TextView flacNote;
 
-    /** WAVs and MP3 always; a lossless FLAC of the 24-bit master as well, if chosen. */
-    private void drawFlac() {
+    /** Delivery selection changes files only, never the master or streaming diagnostics. */
+    private void drawExportFormat() {
         flacRow.removeAllViews();
-        flacRow.addView(parts.segment("WAV + MP3", !flacOn, Look.strong, v -> setFlac(false)));
-        flacRow.addView(parts.segment("Also FLAC", flacOn, Look.strong, v -> setFlac(true)));
-        flacNote.setText(flacOn ? "Adds a FLAC of the 24-bit master at its own sample rate: the same samples, about two thirds of the size. Spotify needs one high-quality file (WAV or FLAC), not both."
-                : "Always saved: 24-bit WAV at the song's own rate, 16-bit 44.1 kHz WAV, 320 kbps MP3 and the session sheet.");
+        flacRow.addView(parts.segment("FLAC", exportFormat == ExportFormat.FLAC, Look.strong,
+                v -> setExportFormat(ExportFormat.FLAC)));
+        flacRow.addView(parts.segment("WAV", exportFormat == ExportFormat.WAV, Look.strong,
+                v -> setExportFormat(ExportFormat.WAV)));
+        flacRow.addView(parts.segment("WAV + FLAC", exportFormat == ExportFormat.BOTH, Look.strong,
+                v -> setExportFormat(ExportFormat.BOTH)));
+        flacNote.setText(exportFormat.explanation());
     }
 
-    private void setFlac(boolean on) {
-        flacOn = on;
-        getSharedPreferences("choices", MODE_PRIVATE).edit().putBoolean("flac", on).apply();
-        drawFlac();
+    private void setExportFormat(ExportFormat format) {
+        if (saving) return; // Do not change a delivery choice midway through an export.
+        exportFormat = format;
+        getSharedPreferences("choices", MODE_PRIVATE).edit()
+                .putString("exportFormat", format.name()).apply();
+        drawExportFormat();
     }
 
     private void setChoice(String key, boolean on) {
@@ -1403,7 +1410,7 @@ public final class MainActivity extends Activity {
         releasePanel.addView(flacRow, Parts.line(Look.dp(48), 6));
         flacNote = parts.text("", Look.body, 12, Look.DIM);
         releasePanel.addView(flacNote, Parts.line(Parts.WRAP, 6));
-        drawFlac();
+        drawExportFormat();
         column.addView(releasePanel, Parts.line(Parts.WRAP, 6));
 
         takeButton = parts.gold("PICK A TAKE", v -> saveSelected());
@@ -2297,6 +2304,8 @@ public final class MainActivity extends Activity {
         final Item chosen = items.get(order.get(selected));
         if (chosen.files == null) return;
         final Release.Info info = releaseInfo();
+        final ExportFormat selectedFormat = exportFormat; // Snapshot before worker begins.
+        final String report = chosen.notes.isEmpty() ? sheet : chosen.notes;
         final String base = info.title.replaceAll("[\\\\/:*?\"<>|]", "_") + "_" + chosen.name;
         saving = true;
         refreshCompare();
@@ -2304,34 +2313,11 @@ public final class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 RenderService.update(app, "Saving " + chosen.name, -1);
-                File mp3 = new File(sessionDir, base + "_320k.mp3");
-                File notes = new File(sessionDir, base + "_session.txt");
-                File flac = new File(sessionDir, base + "_24bit.flac");
-                final boolean withFlac = flacOn;
+                if (selectedFormat.flac)
+                    RenderService.update(app, "Saving " + chosen.name + ": FLAC", -1);
                 Exporter export = new Exporter(app.getContentResolver());
-                try {
-                    Release.mp3(chosen.files[1], mp3, info);
-                    if (withFlac) {
-                        RenderService.update(app, "Saving " + chosen.name + ": FLAC", -1);
-                        Flac.encode(chosen.files[0], flac, info);
-                        // Only offered once it decodes back to the WAV exactly, with its MD5 right.
-                        Flac.verify(flac, chosen.files[0]);
-                    }
-                    try (PrintWriter w = new PrintWriter(new FileWriter(notes))) { w.print(chosen.notes.isEmpty() ? sheet : chosen.notes); }
-                    export.add(base + "_24bit.wav", "audio/wav", out -> Release.copyTagged(chosen.files[0], out, info));
-                    export.add(base + "_16bit_44k.wav", "audio/wav", out -> Release.copyTagged(chosen.files[1], out, info));
-                    export.add(mp3.getName(), "audio/mpeg", out -> copy(mp3, out));
-                    if (withFlac) export.add(flac.getName(), "audio/flac", out -> copy(flac, out));
-                    export.add(notes.getName(), "text/plain", out -> copy(notes, out));
-                    export.publish();
-                } catch (IOException | RuntimeException e) {
-                    export.abandon();
-                    throw e;
-                } finally {
-                    mp3.delete();
-                    notes.delete();
-                    flac.delete();
-                }
+                ExportPackage.publish(export, chosen.files[0], sessionDir, base,
+                        info, report, selectedFormat);
                 addToAlbum(chosen);
                 // The files are out. Now the session notes the take as saved, on storage, before saying so.
                 RoundStore.Round now = onMain(() -> { chosen.saved = true; return snapshotRound(); });
@@ -2341,8 +2327,9 @@ public final class MainActivity extends Activity {
                 } catch (IOException | RuntimeException e) {
                     notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 }
-                final String said = notKept == null ? (withFlac ? "Saved to Download/Master Room, with a checked FLAC" : "Saved to Download/Master Room")
-                        : "Saved to Download/Master Room. The session could not note it (" + notKept + ")";
+                final String said = notKept == null
+                        ? "Saved " + selectedFormat.label + " to Download/Master Room with session report"
+                        : "Saved " + selectedFormat.label + " to Download/Master Room. The session could not note it (" + notKept + ")";
                 main.post(() -> {
                     saving = false;
                     remember("saved", chosen.take);
