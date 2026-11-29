@@ -25,7 +25,7 @@ makes its decisions once, and leaves the final call to level-matched listening.
 | Density | `Density`: on loud masters, eases each band's loudest moments so the limiter does less |
 | Check before delivery | `Distortion`: compares audio before and after the loudness stage, judges what was added against what the music hides, then eases clipping or level until it is clean |
 | Streaming check | `Streaming`: encodes the loudest 12 seconds to MP3 and AAC, decodes them and measures the true peak that comes back |
-| Dither and deliver | `Wav`, `Resample`, `Release`: 24-bit at source rate, 16-bit 44.1 kHz, tagged 320 kbps MP3 |
+| Dither and deliver | `Wav`, `Flac`, `Release`: preserve the 24-bit native-rate master; publish FLAC, WAV or both as chosen. Internal 16-bit WAV and MP3 support remain for codec checks, not automatic delivery. |
 | Decide by ear | `AbPlayer`: level-matched, gapless, optional blind test, imports a Stem Lab master |
 
 Three takes: Clean, Warm, Punch. -14 LUFS uses a -1 dBTP ceiling; louder targets use -2 dBTP.
@@ -92,7 +92,7 @@ No minimum is promised. A phone with a smaller heap gets a shorter limit.
 
   It is labelled as an estimate, it is separate from the level-matched A/B, and it is hidden during a blind test.
 - **Encoding diagnostic:** the master's own true peak is shown apart from the peaks measured after local MP3 and AAC encoding. Lossy results are not required to stay under the ceiling. Ogg Vorbis isn't tested because Android has no Vorbis encoder.
-- **FLAC (optional):**
+- **FLAC (optional in v0.8.3, selectable in v0.8.4):**
   - A lossless copy of the 24-bit master at its own sample rate.
   - Encoded in Java and checked against the WAV sample for sample before it's saved.
   - `FlacChecks` runs our decoder, ffmpeg and `flac -t`.
@@ -104,6 +104,23 @@ No minimum is promised. A phone with a smaller heap gets a shorter limit.
 
   Harshness, sibilance and pumping are not counted as defects, because no simple test tells them apart from the song's own drums.
 - **USB DAC:** the app reports what Android says about bit-perfect output. Playback stays on Android's normal mixed output, and nothing claims to be bit-perfect.
+
+## Android v0.8.4 — Lossless delivery selection
+
+The **Release details → FILES** choice now has three options:
+
+| Selection | Files saved to `Download/Master Room` |
+|---|---|
+| **FLAC** (new default) | `*_24bit.flac` + `*_session.txt` |
+| **WAV** | `*_24bit.wav` + `*_session.txt` |
+| **WAV + FLAC** | Both 24-bit lossless masters + `*_session.txt` |
+
+- The saved WAV and FLAC retain the native master sample rate. FLAC is decoded and compared against the source 24-bit WAV, including checksum/integrity verification, before it becomes visible through MediaStore.
+- Ordinary save operations **no longer publish 320 kbps MP3 or 16-bit/44.1 kHz WAV**. Their generation/decoding libraries and the 16-bit internal master used for listening diagnostics remain in the code unchanged; MP3 and AAC streaming checks continue to run.
+- The app remembers the selected format. When upgrading from 0.8.3, **Also FLAC** maps to **WAV + FLAC** so an existing user's previous preference is respected; old users who did not enable it start with FLAC only. Subsequent selections are persisted independently.
+- The same transactional MediaStore exporter publishes only the chosen files and the report; partial/failed saves are rolled back without removing earlier releases.
+- All 24-bit WAV, FLAC, mastering engine, codec and DesktopCheck checks continue unchanged. CI also runs `ExportFormatChecks` and an Android `StabilityTest.losslessExportFormatsPublishExactlyTheChosenFiles` which checks each file manifest and FLAC integrity after reading back from MediaStore.
+- A new v0.8.4 trial build is intentionally separate from the earlier v0.8.3 Spotify trial. PR #7 is still draft until approved.
 
 ## Windows app (trial)
 
