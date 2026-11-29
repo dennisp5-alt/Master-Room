@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,11 +37,12 @@ jobs:
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -14 | tee memory.txt
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -10 | tee -a memory.txt
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -14 stems | tee -a memory.txt
-          # The phone's length limit on a 512 MB large heap (5:19 at 48 kHz, 2:39 at 96 kHz) must
-          # master in what is left after the 48 MB kept for the screens.
-          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=319 -cp build/host MemoryCheck -14 | tee -a memory.txt
-          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=96000 -Dseconds=159 -cp build/host MemoryCheck -14 | tee -a memory.txt
-          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 5
+          # The phone's tested length on a 512 MB large heap (6:46 at 48 kHz, 3:23 at 96 kHz) must
+          # master, from one file and from stems, in what is left after the 48 MB kept for the screens.
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=406 -cp build/host MemoryCheck -14 | tee -a memory.txt
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=406 -cp build/host MemoryCheck -14 stems | tee -a memory.txt
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=96000 -Dseconds=203 -cp build/host MemoryCheck -14 | tee -a memory.txt
+          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 6
       - name: Stability checks (WAV files, working copies, saved sessions)
         run: |
           javac -nowarn -encoding UTF-8 -cp build/host -d build/host tools/check/WavChecks.java app/src/main/java/com/dennis/masterroom/ui/RoundStore.java tools/check/com/dennis/masterroom/ui/SessionChecks.java
@@ -49,6 +50,20 @@ jobs:
           java -Xmx64m -cp build/host WavChecks
           java -Xmx1g -cp build/host com.dennis.masterroom.engine.WorkFileChecks
           java -cp build/host com.dennis.masterroom.ui.SessionChecks
+      - name: Spotify/Suno checks (FLAC lossless, reports)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq flac ffmpeg > /dev/null
+          # FLAC: our decoder, ffmpeg and flac -t (MD5) must all give back the WAV's samples.
+          java -Xmx1g -cp build/host com.dennis.masterroom.engine.FlacChecks | tee flac.txt
+          ! grep -q "skipped" flac.txt
+          java -cp build/host com.dennis.masterroom.engine.ReportChecks
+      - name: Windows app checks on Linux (DesktopCheck, shared engine)
+        run: |
+          mkdir -p build/desktop/classes build/desktop/check
+          javac -nowarn -encoding UTF-8 -d build/desktop/classes $(find app/src/main/java/com/dennis/masterroom/engine app/src/main/java/de desktop/src -name '*.java')
+          javac -nowarn -encoding UTF-8 -cp build/desktop/classes -d build/desktop/check $(find desktop/check -name '*.java')
+          java -Xmx3g -Djava.awt.headless=true -Dmasterroom.ffmpeg=$(which ffmpeg) -cp build/desktop/classes:build/desktop/check DesktopCheck 40 check-song.wav check-stems.zip | tee desktop-check.txt
+          grep -q DESKTOP_CHECK_PASS desktop-check.txt
       - name: Sound unchanged against main
         run: |
           # The same harness masters the same material with main's engine and this one, in this job,

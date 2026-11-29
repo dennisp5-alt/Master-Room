@@ -41,7 +41,7 @@ Tuning still to be done by ear: the built-in tone curve, colour amounts, take se
 much of the peak work the clipper should take (set on Brand New Boots: up to 2 dB of the ordinary
 peak level, 2.5 dB on Punch).
 
-## Stability checks (Android 0.8.2)
+## Stability checks (Android 0.8.2 and 0.8.3)
 
 - `tools/check/WavChecks.java`: every valid WAV format (8/16/24/32-bit PCM, 32/64-bit float,
   plain and extensible, mono and stereo, 44.1 to 192 kHz) decodes exactly. Damaged files are
@@ -60,12 +60,48 @@ peak level, 2.5 dB on Punch).
   stress test, and a service stopped before it starts. `RestoreTest` runs after a force-stop
   (process death), and again with a damaged session.
 
-Phone length limit: memory for mastering grows with the song's length in frames. A 3:44 song
-at 48 kHz (10.75M frames) masters in a 300 MB heap. The phone allows 33,000 frames per MB of its
-large heap, after keeping 48 MB back for the screens. On a 512 MB large heap (Galaxy S23 Ultra)
-that is 15.3M frames: 5:19 at 48 kHz, 5:47 at 44.1 kHz, or 2:39 at 96 kHz. CI checks a song of
-exactly that length in 464 MB. A longer file is refused when it is opened, and the message says
-the limit. The limit is never below 4:30 at 48 kHz.
+Phone length limits. Memory was measured as the smallest heap that completes a master:
+- 3:44 at 48 kHz fails at 215 MB and works at 250 MB.
+- 7:28 at 48 kHz fails at 420 MB and works at 470 MB.
+
+That is about 30 MB plus 1 MB per 48,900 frames. From the phone's own large heap (`largeHeap` stays on):
+- **Tested limit:** (heap − 48 MB for the screens − 30 MB) × 45,000 frames, an 8% margin. CI masters a song exactly this long, from one file and from stems, in 464 MB.
+- **Hard limit:** (heap − 30 MB) × 48,900 frames. Longer files are refused when opened.
+- **Between the two:** the song is tried with a warning. If memory runs out, the app says so and keeps the session.
+
+On a 512 MB large heap (expected on the Galaxy S23 Ultra; the app reads the real figure at start):
+
+| Sample rate | Tested | Hard |
+|---|---|---|
+| 44.1 kHz | 7:22 | 8:54 |
+| 48 kHz | 6:46 | 8:11 |
+| 96 kHz | 3:23 | 4:05 |
+| 192 kHz | 1:41 | 2:02 |
+
+No minimum is promised. A phone with a smaller heap gets a shorter limit.
+
+## Spotify and Suno additions (Android 0.8.3)
+
+- **Targets:** −14 LUFS with a −1 dBTP ceiling by default, and −2 dBTP for louder masters. This logic was already in the engine and is unchanged.
+- **Delivery check:** the session sheet reports the loudness and true peak measured from the saved files (the 16-bit 44.1 kHz WAV is read back). It says whether the target was met. When it wasn't, it says why, for example that the master stopped short rather than squash the song.
+- **Spotify estimate:** Normal −14, Loud −11 and Quiet −19, from Spotify's published rules:
+  - Normal and Quiet turn a song up only as far as −1 dBTP allows.
+  - Loud uses a limiter at −1 dB sample peak.
+
+  It is labelled as an estimate, it is separate from the level-matched A/B, and it is hidden during a blind test.
+- **Encoding diagnostic:** the master's own true peak is shown apart from the peaks measured after local MP3 and AAC encoding. Lossy results are not required to stay under the ceiling. Ogg Vorbis isn't tested because Android has no Vorbis encoder.
+- **FLAC (optional):**
+  - A lossless copy of the 24-bit master at its own sample rate.
+  - Encoded in Java and checked against the WAV sample for sample before it's saved.
+  - `FlacChecks` runs our decoder, ffmpeg and `flac -t`.
+- **Source format:** codec, rate, declared bits and the bits the samples really use. A 16-bit song in a 24-bit file is flagged. MP3 sources get a warning but can still be mastered. 24-bit FLAC sources are decoded as float.
+- **Measurements, before and after:**
+  - Short-term loudness across the song, and loud against quiet passages (verse against chorus).
+  - Presence and sibilance balance.
+  - The top-end floor between hits (hiss raises it).
+
+  Harshness, sibilance and pumping are not counted as defects, because no simple test tells them apart from the song's own drums.
+- **USB DAC:** the app reports what Android says about bit-perfect output. Playback stays on Android's normal mixed output, and nothing claims to be bit-perfect.
 
 ## Windows app (trial)
 
