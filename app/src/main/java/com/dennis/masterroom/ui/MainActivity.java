@@ -1143,6 +1143,7 @@ public final class MainActivity extends Activity {
                 Audio a = Decoder.open(app, uri, info);
                 final String meta = trackMeta(a) + "  " + info.words();
                 final String tooLong = Limits.warning(a.frames(), a.rate);
+                final long frames = a.frames();
                 Listen l = Listen.to(a);
                 final float[] levels = Spectrum.fastLevels(a, l.loudness.integrated);
                 final int rate = a.rate;
@@ -1158,6 +1159,7 @@ public final class MainActivity extends Activity {
                         ui(x -> { x.statusLine.setText(statusNow); Toast.makeText(x, "Lossy " + info.codec + " source: a WAV of this song would master better. Mastering it still works.", Toast.LENGTH_LONG).show(); });
                     }
                     measuredNow = l;
+                    songFrames = frames;
                     songLevels = levels;
                     songRate = rate;
                     ui(x -> x.showMeasured(l));
@@ -1994,7 +1996,24 @@ public final class MainActivity extends Activity {
         if (!granted) Toast.makeText(this, "No notifications: progress and results show here in the app.", Toast.LENGTH_LONG).show();
     }
 
+    /** Frames of the song as measured, for the length check at Master It. */
+    private static long songFrames;
+
     private void master() {
+        // Length against the memory this loudness needs: refuse what cannot fit, warn past the tested length.
+        if (stemSet == null) {
+            long frames = songFrames;
+            int rate = songRate;
+            if (frames <= 0 && savedSource()) {
+                try { Wav.Header h = Wav.header(new File(sessionDir, "source.wav")); frames = h.frames; rate = h.rate; } catch (IOException ignored) { }
+            }
+            String said = Limits.forTarget(frames, rate, level);
+            if (said != null) {
+                Toast.makeText(this, said, Toast.LENGTH_LONG).show();
+                status(said);
+                if (said.startsWith("Too long")) return;
+            }
+        }
         stopSong();
         final double asked = level;
         final Target target = currentTarget();
