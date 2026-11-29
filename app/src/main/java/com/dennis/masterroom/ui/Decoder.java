@@ -143,7 +143,7 @@ final class Decoder {
             Out out = new Out(rate);
             boolean inputDone = false, outputDone = false, known = false;
             int idle = 0;
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo buf = new MediaCodec.BufferInfo();
             while (!outputDone) {
                 if (!inputDone) {
                     int id = codec.dequeueInputBuffer(WAIT_US);
@@ -159,7 +159,7 @@ final class Decoder {
                         }
                     }
                 }
-                int id = codec.dequeueOutputBuffer(info, WAIT_US);
+                int id = codec.dequeueOutputBuffer(buf, WAIT_US);
                 if (id == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     out.format(codec.getOutputFormat());
                     known = true;
@@ -169,13 +169,13 @@ final class Decoder {
                     // Some decoders hand over audio without announcing its format first.
                     if (!known) { out.format(codec.getOutputFormat(id)); known = true; }
                     ByteBuffer b = codec.getOutputBuffer(id);
-                    if (b != null && info.size > 0) {
-                        b.limit(info.offset + info.size);
-                        b.position(info.offset);
+                    if (b != null && buf.size > 0) {
+                        b.limit(buf.offset + buf.size);
+                        b.position(buf.offset);
                         out.take(b);
                     }
                     codec.releaseOutputBuffer(id, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true;
+                    if ((buf.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true;
                 } else if (inputDone && ++idle > STALL_LIMIT) {
                     throw new IOException("The phone's decoder stopped partway through this file. It may be damaged");
                 }
