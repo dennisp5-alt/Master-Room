@@ -96,6 +96,14 @@ public final class SessionChecks {
         writeOld(store, takes, p -> p.setProperty("count", "-3"));
         check("negative count refused", RoundStore.load(store, source) == null);
 
+        // 8b. Genres: a blended round keeps its genres; an older round (no genres) loads with none recorded.
+        writeOld(store, takes, null);
+        RoundStore.Round withGenres = RoundStore.load(store, source);
+        check("an older session has no genres recorded and still loads", withGenres != null && withGenres.genres.isEmpty());
+        withGenres.genres = "COUNTRY=0.7;ROCK=0.3";
+        RoundStore.save(store, withGenres);
+        check("a blended round keeps its genres and weights", "COUNTRY=0.7;ROCK=0.3".equals(RoundStore.load(store, source).genres));
+
         // 9. A save that cannot be written says so (the app reports it) and leaves the stored round as it was.
         writeOld(store, takes, null);
         byte[] before9 = java.nio.file.Files.readAllBytes(store.toPath());

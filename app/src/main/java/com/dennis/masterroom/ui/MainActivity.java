@@ -38,6 +38,7 @@ import com.dennis.masterroom.R;
 import com.dennis.masterroom.engine.Analysis;
 import com.dennis.masterroom.engine.Audio;
 import com.dennis.masterroom.engine.Flac;
+import com.dennis.masterroom.engine.GenreBlend;
 import com.dennis.masterroom.engine.SourceInfo;
 import com.dennis.masterroom.engine.Spotify;
 import com.dennis.masterroom.engine.Distortion;
@@ -147,6 +148,12 @@ public final class MainActivity extends Activity {
 
     private static final boolean[] stageDone = new boolean[STAGES.length];
     private static Target.Style style = Target.Style.COUNTRY;
+    /**
+     * Two or three genres blended into one tonal target; null when one genre is chosen. The first
+     * genre is the primary and is always also style, which keeps everything that is not the tonal
+     * target (stem balance, Yours learning, the reference shelf) on one genre, as before.
+     */
+    private static GenreBlend blend;
     private static double level = -14;
     private static Uri songUri;
     private static String song = "song", metaNow = "", statusNow = "", sheet = "";
@@ -199,6 +206,9 @@ public final class MainActivity extends Activity {
         try {
             style = Target.Style.valueOf(getSharedPreferences("choices", MODE_PRIVATE).getString("style", style.name()));
         } catch (IllegalArgumentException ignored) { }
+        GenreBlend saved = GenreBlend.parse(getSharedPreferences("choices", MODE_PRIVATE).getString("blend", ""));
+        blend = saved != null && saved.isBlend() ? saved : null;
+        if (blend != null) style = blend.primary();
         commercial = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("commercial", false);
         cleanUpOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("cleanUp", true);
         SharedPreferences choices = getSharedPreferences("choices", MODE_PRIVATE);
@@ -425,6 +435,9 @@ public final class MainActivity extends Activity {
         genreList.setOrientation(LinearLayout.VERTICAL);
         genreList.setVisibility(View.GONE);
         controls.addView(genreList, Parts.line(Parts.WRAP, 6));
+        blendBox = new LinearLayout(this);
+        blendBox.setOrientation(LinearLayout.VERTICAL);
+        controls.addView(blendBox, Parts.line(Parts.WRAP, 2));
         strengthRow = new LinearLayout(this);
         strengthRow.setOrientation(LinearLayout.VERTICAL);
         controls.addView(strengthRow, Parts.line(Parts.WRAP, 6));
@@ -526,7 +539,10 @@ public final class MainActivity extends Activity {
         current.setClickable(true);
         current.setContentDescription("Genre");
         current.setOnClickListener(v -> toggleGenres());
-        current.addView(parts.text(style.label, Look.strong, 16, Look.TEXT), new LinearLayout.LayoutParams(0, Parts.WRAP, 1));
+        TextView chosen = parts.text(blend != null ? blend.label() : style.label, Look.strong, blend != null ? 14 : 16, Look.TEXT);
+        chosen.setSingleLine(true);
+        chosen.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        current.addView(chosen, new LinearLayout.LayoutParams(0, Parts.WRAP, 1));
         ImageView chevron = new ImageView(this);
         chevron.setImageResource(R.drawable.ic_chevron);
         chevron.setRotation(genreList.getVisibility() == View.VISIBLE ? 180 : 0);
@@ -540,6 +556,11 @@ public final class MainActivity extends Activity {
         styleRow.addView(ref, new LinearLayout.LayoutParams(Look.dp(81), Look.dp(48)));
 
         genreList.removeAllViews();
+        if (addingGenre) {
+            TextView hint = parts.text("Pick a genre to blend with " + style.label, Look.body, 13, Look.AMBER);
+            hint.setPadding(Look.dp(3), Look.dp(2), 0, Look.dp(4));
+            genreList.addView(hint, Parts.line(Parts.WRAP, 0));
+        }
         LinearLayout r = null;
         int inRow = 0;
         for (final Target.Style pick : Target.Style.values()) {
@@ -557,7 +578,10 @@ public final class MainActivity extends Activity {
                 genreList.addView(r, Parts.line(Look.dp(40), 4));
                 inRow = 0;
             }
-            Button b = parts.segment(pick.label, pick == style, Look.strong, v -> {
+            boolean inBlend = blend != null && blend.styles().contains(pick);
+            Button b = parts.segment(pick.label, pick == style || inBlend, Look.strong, v -> {
+                if (addingGenre) { addGenre(pick); return; }
+                if (blend != null) { replacePrimary(pick); return; }
                 style = pick;
                 applyAuto();
                 drawStems();
@@ -566,7 +590,7 @@ public final class MainActivity extends Activity {
                 drawStyles();
                 refreshReferences();
             });
-            Look.type(b, Look.strong, 12, pick == style ? Look.BG : Look.TEXT);
+            Look.type(b, Look.strong, 12, pick == style || inBlend ? Look.BG : Look.TEXT);
             b.setPadding(0, 0, 0, 0);
             b.setMinimumHeight(0);
             b.setMinHeight(0);
@@ -577,6 +601,176 @@ public final class MainActivity extends Activity {
             inRow++;
         }
         fillRow(r, inRow);
+        drawBlend();
+    }
+
+    // Genre blend ------------------------------------------------------------------------------------
+
+    private LinearLayout blendBox;
+    private boolean addingGenre;
+
+    /** The genres in use: the blend, or the one genre at 100%. */
+    private static GenreBlend selection() { return blend != null ? blend : GenreBlend.single(style); }
+
+    private void saveGenres() {
+        getSharedPreferences("choices", MODE_PRIVATE).edit().putString("style", style.name()).putString("blend", blend == null ? "" : blend.store()).apply();
+    }
+
+    /** Sets the genres and weights; one genre goes back to the plain single-genre choice. */
+    private void setGenres(List<Target.Style> styles, double[] weights) {
+        Target.Style primary = styles.get(0);
+        double sum = 0;
+        for (double w : weights) sum += w;
+        blend = styles.size() > 1 ? new GenreBlend(styles, sum > 0 ? weights : GenreBlend.defaults(styles.size())) : null;
+        boolean primaryChanged = primary != style;
+        style = primary;
+        if (primaryChanged) { applyAuto(); drawStems(); refreshReferences(); }
+        saveGenres();
+        drawStyles();
+    }
+
+    private void startAdding() {
+        if (selection().size() >= GenreBlend.MOST) { Toast.makeText(this, "Up to three genres", Toast.LENGTH_SHORT).show(); return; }
+        addingGenre = true;
+        genreList.setVisibility(View.VISIBLE);
+        drawStyles();
+    }
+
+    private void addGenre(Target.Style pick) {
+        List<Target.Style> st = new ArrayList<>(selection().styles());
+        if (st.contains(pick)) { Toast.makeText(this, pick.label + " is already in the blend", Toast.LENGTH_SHORT).show(); return; }
+        addingGenre = false;
+        genreList.setVisibility(View.GONE);
+        st.add(pick);
+        setGenres(st, GenreBlend.defaults(st.size()));
+    }
+
+    /** A tap on the genre list with a blend: that genre becomes the primary (swapping places if it is already in). */
+    private void replacePrimary(Target.Style pick) {
+        List<Target.Style> st = new ArrayList<>(blend.styles());
+        double[] w = blend.weights();
+        int at = st.indexOf(pick);
+        if (at > 0) { st.set(at, st.get(0)); st.set(0, pick); double t = w[at]; w[at] = w[0]; w[0] = t; }
+        else if (at < 0) st.set(0, pick);
+        genreList.setVisibility(View.GONE);
+        setGenres(st, w);
+    }
+
+    private void makePrimary(int i) {
+        if (i == 0) return;
+        List<Target.Style> st = new ArrayList<>(blend.styles());
+        double[] w = blend.weights();
+        Target.Style s = st.remove(i);
+        st.add(0, s);
+        double wi = w[i];
+        System.arraycopy(w, 0, w, 1, i);
+        w[0] = wi;
+        setGenres(st, w);
+    }
+
+    private void removeGenre(int i) {
+        List<Target.Style> st = new ArrayList<>(blend.styles());
+        double[] w = blend.weights();
+        st.remove(i);
+        double[] rest = new double[st.size()];
+        for (int k = 0, j = 0; k < w.length; k++) if (k != i) rest[j++] = w[k];
+        setGenres(st, rest);
+    }
+
+    private void drawBlend() {
+        blendBox.removeAllViews();
+        if (blend == null) {
+            Button add = parts.link("BLEND WITH ANOTHER GENRE", v -> startAdding());
+            Look.type(add, Look.label, 12, Look.AMBER);
+            add.setLetterSpacing(0.01f);
+            add.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+            blendBox.addView(add, Parts.line(Look.dp(40), 0));
+            return;
+        }
+        int[] pct = blend.percents();
+        LinearLayout chips = parts.row();
+        for (int i = 0; i < blend.size(); i++) {
+            final int at = i;
+            Target.Style st = blend.style(i);
+            Button chip = parts.segment(st.label + " " + pct[i] + "%", i == 0, Look.strong, v -> makePrimary(at));
+            Look.type(chip, Look.strong, 12, i == 0 ? Look.BG : Look.TEXT);
+            chip.setMaxLines(1);
+            chip.setPadding(Look.dp(4), 0, Look.dp(4), 0);
+            chip.setContentDescription((i == 0 ? "Primary genre " : "Make primary ") + st.label);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Look.dp(40), 1);
+            size.setMargins(Look.dp(3), 0, 0, 0);
+            chips.addView(chip, size);
+            Button x = parts.link("\u00D7", v -> removeGenre(at));
+            Look.type(x, Look.strong, 16, Look.DIM);
+            x.setContentDescription("Remove " + st.label);
+            chips.addView(x, new LinearLayout.LayoutParams(Look.dp(30), Look.dp(40)));
+        }
+        if (blend.size() < GenreBlend.MOST) {
+            Button plus = parts.link("+", v -> startAdding());
+            Look.type(plus, Look.strong, 18, Look.AMBER);
+            plus.setContentDescription("Add a genre to the blend");
+            chips.addView(plus, new LinearLayout.LayoutParams(Look.dp(36), Look.dp(40)));
+        }
+        blendBox.addView(chips, Parts.line(Look.dp(40), 0));
+
+        LinearLayout presets = parts.row();
+        GenreBlend.Preset now = GenreBlend.presetOf(blend.weights());
+        for (final GenreBlend.Preset p : GenreBlend.Preset.values()) {
+            Button b = parts.segment(p.label, p == now, Look.strong, v -> {
+                if (p != GenreBlend.Preset.CUSTOM) setGenres(blend.styles(), GenreBlend.preset(p, blend.size(), blend.weights()));
+            });
+            Look.type(b, Look.strong, 12, p == now ? Look.BG : Look.TEXT);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Look.dp(36), 1);
+            size.setMargins(Look.dp(3), 0, Look.dp(3), 0);
+            presets.addView(b, size);
+        }
+        blendBox.addView(presets, Parts.line(Look.dp(36), 6));
+
+        if (blend.size() == 2) {
+            final TextView balance = parts.text(blend.style(0).label + " " + pct[0] + "  \u00B7  " + blend.style(1).label + " " + pct[1], Look.mono, 12, Look.DIM);
+            blendBox.addView(balance, Parts.line(Parts.WRAP, 6));
+            android.widget.SeekBar bar = new android.widget.SeekBar(this);
+            bar.setMax(100);
+            bar.setProgress(pct[0]);
+            bar.setContentDescription("Blend balance");
+            bar.setProgressTintList(android.content.res.ColorStateList.valueOf(Look.AMBER));
+            bar.setThumbTintList(android.content.res.ColorStateList.valueOf(Look.AMBER));
+            bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
+                    if (user) balance.setText(blend.style(0).label + " " + p + "  \u00B7  " + blend.style(1).label + " " + (100 - p));
+                }
+                @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
+                @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {
+                    int p = sb.getProgress();
+                    setGenres(blend.styles(), new double[]{p / 100.0, (100 - p) / 100.0});
+                }
+            });
+            blendBox.addView(bar, Parts.line(Look.dp(36), 2));
+        } else {
+            for (int i = 0; i < blend.size(); i++) {
+                final int at = i;
+                LinearLayout row = parts.row();
+                row.addView(parts.text(blend.style(i).label, Look.body, 13, Look.TEXT), new LinearLayout.LayoutParams(0, Parts.WRAP, 1));
+                Button less = parts.link("\u2212", v -> setGenres(blend.styles(), GenreBlend.adjust(blend.weights(), at, blend.weight(at) - 0.05)));
+                less.setContentDescription("Less " + blend.style(i).label);
+                Look.type(less, Look.strong, 16, Look.AMBER);
+                row.addView(less, new LinearLayout.LayoutParams(Look.dp(40), Look.dp(36)));
+                TextView value = parts.text(pct[i] + "%", Look.mono, 13, Look.TEXT);
+                value.setGravity(android.view.Gravity.CENTER);
+                row.addView(value, new LinearLayout.LayoutParams(Look.dp(48), Parts.WRAP));
+                Button more = parts.link("+", v -> setGenres(blend.styles(), GenreBlend.adjust(blend.weights(), at, blend.weight(at) + 0.05)));
+                more.setContentDescription("More " + blend.style(i).label);
+                Look.type(more, Look.strong, 16, Look.AMBER);
+                row.addView(more, new LinearLayout.LayoutParams(Look.dp(40), Look.dp(36)));
+                blendBox.addView(row, Parts.line(Look.dp(36), 2));
+            }
+        }
+
+        GenreBlend.Compatibility c = blend.compatibility(commercial);
+        String words = c == null ? "" : c.words + (c.words.startsWith("Compatible") ? "" : ": " + c.a.label + " and " + c.b.label + " differ most in the " + c.mostDifferent);
+        if (!shelfRecords().isEmpty() || !albumRecords().isEmpty()) words += (words.isEmpty() ? "" : ". ") + "Reference records set the tone while they are in use; the blend applies when they are cleared.";
+        TextView note = parts.text(words, Look.body, 12, c != null && c.words.startsWith("Significant") ? Look.AMBER : Look.DIM);
+        blendBox.addView(note, Parts.line(Parts.WRAP, 4));
     }
 
     /** Keeps a short last row from stretching across the screen. */
@@ -644,6 +838,7 @@ public final class MainActivity extends Activity {
     /** Opens the list with the top of it in view, clear of the master button. */
     private void toggleGenres() {
         boolean open = genreList.getVisibility() != View.VISIBLE;
+        if (!open) addingGenre = false;
         genreList.setVisibility(open ? View.VISIBLE : View.GONE);
         drawStyles();
         if (open) main.postDelayed(this::showSettings, 80);
@@ -2057,6 +2252,9 @@ public final class MainActivity extends Activity {
         }
         stopSong();
         final double asked = level;
+        final GenreBlend genres = selection();
+        final boolean genresOverridden = !albumRecords().isEmpty() || !shelfRecords().isEmpty();
+        final boolean commercialNow = commercial;
         final Target target = currentTarget();
         final Uri uri = songUri;
         final String songNow = song;
@@ -2187,6 +2385,7 @@ public final class MainActivity extends Activity {
                 }
                 session.release();
                 final String text = Engineer.sheet(session, results) + albumCheck(results)
+                        + "\n\nGENRE\n" + genres.report(commercialNow, genresOverridden)
                         + Reports.source(info, before, sourceProfile, stems != null) + takeReports
                         + String.format(Locale.US, "%nFinished in %.1f minutes", (System.nanoTime() - t0) / 60e9);
                 for (Item i : made) i.notes = text;
@@ -2224,6 +2423,7 @@ public final class MainActivity extends Activity {
                     RoundStore.Round round = roundOf(all, songNow, uri, meta, settings, text, asked, session.sourceFlatPeaks,
                             new double[]{target.punchDb, target.widthDb, target.lowEndDb}, target.midDb);
                     round.source = info == null ? "" : info.store();
+                    round.genres = genres.store();
                     RoundStore.save(roundFile(), round);
                 } catch (IOException | RuntimeException e) {
                     notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -2412,7 +2612,7 @@ public final class MainActivity extends Activity {
     // Finished masters stay on the phone until new ones replace them -----------
 
     private static String settingsLabel() {
-        return style.label + (commercial ? " Comm " : " ") + String.format(Locale.US, "%.0f", level) + (stemSet != null ? " Stems" : "");
+        return (blend != null ? blend.label() : style.label) + (commercial ? " Comm " : " ") + String.format(Locale.US, "%.0f", level) + (stemSet != null ? " Stems" : "");
     }
 
     private static File roundFile() { return new File(app.getExternalFilesDir(null), "masters.properties"); }
@@ -2438,6 +2638,7 @@ public final class MainActivity extends Activity {
         r.target = target;
         SourceInfo known = sourceNow;
         r.source = known == null ? "" : known.store();
+        r.genres = selection().store();
         for (Item i : list) {
             if (i.files == null && !"Source".equals(i.take)) continue;
             RoundStore.Entry e = new RoundStore.Entry();
@@ -2563,7 +2764,8 @@ public final class MainActivity extends Activity {
         List<Listen> album = albumRecords();
         if (!album.isEmpty()) return Target.fromReferences("Album " + albumName() + ", " + album.size() + " finished song" + (album.size() == 1 ? "" : "s"), album, commercial);
         List<Listen> refs = shelfRecords();
-        return refs.isEmpty() ? Target.builtIn(style, commercial) : Target.fromReferences(refs.size() + " reference records", refs, commercial);
+        // One genre is exactly Target.builtIn, as before; a blend is one weighted curve for the same EQ.
+        return refs.isEmpty() ? selection().target(commercial) : Target.fromReferences(refs.size() + " reference records", refs, commercial);
     }
 
     private void refreshReferences() {

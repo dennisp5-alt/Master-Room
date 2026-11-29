@@ -27,6 +27,8 @@ adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
 adb logcat -c
 run stability -e class com.dennis.masterroom.ui.StabilityTest
 adb shell am force-stop "$PKG"
+run genre-blend -e class com.dennis.masterroom.ui.GenreBlendUiTest
+adb shell am force-stop "$PKG"
 adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS || true
 run service-no-notifications -e class com.dennis.masterroom.ui.StabilityTest#serviceStoppedBeforeItStartsDoesNotCrash
 adb shell am force-stop "$PKG"

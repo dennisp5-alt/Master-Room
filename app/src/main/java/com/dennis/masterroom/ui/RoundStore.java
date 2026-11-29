@@ -43,6 +43,8 @@ final class RoundStore {
         String song = "", uri = "", meta = "", label = "", sheet = "";
         /** What the source file is (SourceInfo.store()); empty for older sessions and stems. */
         String source = "";
+        /** The genres and weights used (GenreBlend.store()); empty for sessions from before genre blends. */
+        String genres = "";
         double level = -14;
         double[] refs = {Double.NaN, Double.NaN, Double.NaN};
         double[] target;
@@ -67,6 +69,7 @@ final class RoundStore {
         if (r.target != null) p.setProperty("target", csv(r.target));
         p.setProperty("flat", Integer.toString(r.flat));
         p.setProperty("source", nz(r.source));
+        p.setProperty("genres", nz(r.genres));
         for (int n = 0; n < r.items.size(); n++) {
             Entry i = r.items.get(n);
             String k = "item." + n + ".";
@@ -143,6 +146,7 @@ final class RoundStore {
         r.label = p.getProperty("label", "");
         r.sheet = p.getProperty("sheet", "");
         r.source = p.getProperty("source", "");
+        r.genres = p.getProperty("genres", "");
         r.level = finite(parseDouble(p.getProperty("level"), -14), -14);
         r.flat = parseInt(p.getProperty("flat"), 0);
         try {
