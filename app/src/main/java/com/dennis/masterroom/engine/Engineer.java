@@ -203,9 +203,13 @@ public final class Engineer {
         p.at("Listening to the whole song", 2);
         s.before = Listen.to(in);
         if (s.before.loudness.integrated < -60) throw new IllegalArgumentException("That file is silent or nearly silent");
+        // A genre blend checks its low end against this song; every other target is used unchanged.
+        target = target.forSong(s.before);
+        s.target = target;
         Eq.Moves m = Eq.decide(s.before, target, target.strength());
         s.moves = m;
         s.notes.add("Tone target: " + target.name);
+        if (target.blend != null) s.notes.addAll(target.blend.notes());
         List<String> moves = m.describe();
         s.notes.add(moves.isEmpty() ? "Tone already close to target: no EQ" : "EQ: " + String.join(", ", moves));
         if (s.before.cutoffHz < 19000) s.notes.add(String.format(Locale.US, "Source stops near %.1f kHz, so nothing above that was boosted", s.before.cutoffHz / 1000));
