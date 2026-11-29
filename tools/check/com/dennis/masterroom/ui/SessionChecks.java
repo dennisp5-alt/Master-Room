@@ -96,6 +96,22 @@ public final class SessionChecks {
         writeOld(store, takes, p -> p.setProperty("count", "-3"));
         check("negative count refused", RoundStore.load(store, source) == null);
 
+        // 9. A save that cannot be written says so (the app reports it) and leaves the stored round as it was.
+        writeOld(store, takes, null);
+        byte[] before9 = java.nio.file.Files.readAllBytes(store.toPath());
+        File blocked = new File(store.getPath() + ".tmp");
+        blocked.delete();
+        blocked.mkdir();
+        new File(blocked, "in-the-way").createNewFile();
+        boolean threw = false;
+        try { RoundStore.save(store, RoundStore.load(store, source)); } catch (java.io.IOException e) { threw = true; }
+        check("an unwritable save throws instead of passing quietly", threw);
+        check("and the stored round is untouched", java.util.Arrays.equals(before9, java.nio.file.Files.readAllBytes(store.toPath())));
+        new File(blocked, "in-the-way").delete();
+        blocked.delete();
+        RoundStore.save(store, RoundStore.load(store, source));
+        check("once the way is clear the same save works", RoundStore.load(store, source).version == RoundStore.VERSION);
+
         for (File f : dir.listFiles()) f.delete();
         dir.delete();
         System.out.println(failed == 0 ? "SESSION CHECKS PASSED" : "SESSION CHECKS FAILED: " + failed);

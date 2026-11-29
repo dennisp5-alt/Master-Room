@@ -450,6 +450,29 @@ public class UiSmokeTest {
         activity.finish();
     }
 
+    /**
+     * Masters a new song and returns the moment the takes are shown. tools/run_smoke.sh force-stops
+     * the app straight after, and RestoreTest then checks this round came back: a finished master
+     * must already be on storage when the app says it is done.
+     */
+    @Test public void masterThenStop() throws Exception {
+        File dir = app.getExternalFilesDir(null);
+        File song = new File(dir, "Kill_Test.wav");
+        Wav.write(song, song(14, 7, 0.6), 24);
+        answerPicker(song);
+        activity = ins.startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ins.waitForIdleSync();
+        SystemClock.sleep(1000);
+        if (find("Back") != null && find("LEVEL MATCH") != null) tap("Back");
+        scroll(false);
+        tap(find("Load") != null ? "Load" : "Change");
+        waitFor("the new song measured", 120000, () -> hasText("Kill_Test") && !hasText("Measuring"));
+        scroll(true);
+        tap("MASTER IT");
+        // The compare screen opens only when the round is finished.
+        waitFor("takes of the new song", 20 * 60 * 1000, () -> find("LEVEL MATCH") != null);
+    }
+
     private View firstWithText(String part) {
         for (View v : visible()) if (v instanceof TextView && ((TextView) v).getText().toString().contains(part)) return v;
         throw new AssertionError("No text " + part);

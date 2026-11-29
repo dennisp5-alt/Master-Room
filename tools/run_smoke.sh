@@ -4,6 +4,7 @@
 #   2. the same service check with notifications refused
 #   3. UiSmokeTest: the whole flow on the real screens, with screenshots
 #   4. RestoreTest after force-stopping the app (a process death), then again with a damaged session
+#   5. a new master, killed the moment it is done, must come back
 # Every run must pass; results and logcat go to ui-screens/.
 set -u
 APK=app/build/outputs/apk
@@ -30,12 +31,17 @@ adb shell pm revoke "$PKG" android.permission.POST_NOTIFICATIONS || true
 run service-no-notifications -e class com.dennis.masterroom.ui.StabilityTest#serviceStoppedBeforeItStartsDoesNotCrash
 adb shell am force-stop "$PKG"
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS || true
-run smoke -e class com.dennis.masterroom.UiSmokeTest
+run smoke -e class com.dennis.masterroom.UiSmokeTest#wholeFlow
 adb pull "/sdcard/Android/data/$PKG/files/screens/." ui-screens/ || true
 adb shell am force-stop "$PKG"
 run restore -e class com.dennis.masterroom.ui.RestoreTest#comesBackAfterProcessDeath
 adb shell am force-stop "$PKG"
 run restore-damaged -e class com.dennis.masterroom.ui.RestoreTest#damagedSessionStillOpens
+adb shell am force-stop "$PKG"
+# Master a new song and kill the app the moment it says the takes are ready.
+run master-then-kill -e class com.dennis.masterroom.UiSmokeTest#masterThenStop
+adb shell am force-stop "$PKG"
+run restore-after-kill -e class com.dennis.masterroom.ui.RestoreTest#roundFinishedJustBeforeDeathComesBack
 adb logcat -d -s StabilityTest:I > ui-screens/measurements.txt || true
 echo "=== measurements"; grep -E "PERF|AAC|Length limit|refused" ui-screens/measurements.txt || true
 adb logcat -d -t 3000 > ui-screens/logcat.txt || true

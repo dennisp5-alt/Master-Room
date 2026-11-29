@@ -63,6 +63,17 @@ public class RestoreTest {
         a.finish();
     }
 
+    /** Straight after UiSmokeTest#masterThenStop and a force-stop: that round, not an older one. */
+    @Test public void roundFinishedJustBeforeDeathComesBack() throws Exception {
+        File store = new File(app.getExternalFilesDir(null), "masters.properties");
+        Properties p = new Properties();
+        try (FileInputStream in = new FileInputStream(store)) { p.load(in); }
+        assertTrue("the round on storage is the one just finished, not " + p.getProperty("song"), "Kill_Test".equals(p.getProperty("song")));
+        Activity a = launch();
+        assertTrue("its takes come back", waitFor(a, "LEVEL MATCH", 30000));
+        a.finish();
+    }
+
     private Activity launch() {
         Intent launch = new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         Activity a = ins.startActivitySync(launch);

@@ -1110,12 +1110,17 @@ public final class MainActivity extends Activity {
             try {
                 Audio a = Decoder.open(app, uri);
                 final String meta = trackMeta(a);
+                final String tooLong = Limits.warning(a.frames(), a.rate);
                 Listen l = Listen.to(a);
                 final float[] levels = Spectrum.fastLevels(a, l.loudness.integrated);
                 final int rate = a.rate;
                 main.post(() -> {
                     if (token != measureToken) return;
                     setMeta(meta);
+                    if (tooLong != null) {
+                        statusNow = tooLong;
+                        ui(x -> { x.statusLine.setText(statusNow); Toast.makeText(x, tooLong, Toast.LENGTH_LONG).show(); });
+                    }
                     measuredNow = l;
                     songLevels = levels;
                     songRate = rate;
@@ -1933,6 +1938,7 @@ public final class MainActivity extends Activity {
         final double asked = level;
         final Target target = currentTarget();
         final Uri uri = songUri;
+        final String songNow = song;
         final Stems.Set stems = stemSet;
         final double[] stemLevels = stemDb.clone();
         final boolean[] stemsMuted = stemMute.clone();
@@ -2078,6 +2084,15 @@ public final class MainActivity extends Activity {
                 for (Item i : all) if (i.files != null && !(i.files[1].isFile() && i.files[1].length() > 44)) throw new IOException("The " + i.name + " file was not written in full");
                 sessionDir = home;
                 sheet = text;
+                // On storage before "done" is said: a process killed the moment after still has this round.
+                String notKept = null;
+                try {
+                    RoundStore.save(roundFile(), roundOf(all, songNow, uri, meta, settings, text, asked, session.sourceFlatPeaks,
+                            new double[]{target.punchDb, target.widthDb, target.lowEndDb}, target.midDb));
+                } catch (IOException | RuntimeException e) {
+                    notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                }
+                final String keptNote = notKept;
                 main.post(() -> {
                     targetMid = target.midDb;
                     refPunch = target.punchDb; refWidth = target.widthDb; refLow = target.lowEndDb;
@@ -2092,10 +2107,11 @@ public final class MainActivity extends Activity {
                     for (int i = 0; i < player.size(); i++) order.add(i);
                     selected = 0;
                     player.select(0);
-                    saveRoundLater();
                     java.util.Arrays.fill(stageDone, true);
                     runningStage = -1;
-                    statusNow = "Done. Your takes are ready to compare.";
+                    statusNow = keptNote == null ? "Done. Your takes are ready to compare."
+                            : "Done, but the takes could not be kept for next time (" + keptNote + "). Save the ones you want before closing the app.";
+                    if (keptNote != null) ui(a -> Toast.makeText(a, statusNow, Toast.LENGTH_LONG).show());
                     openCompareNext = true;
                     RenderService.end(app, "Your takes are ready to compare");
                     ui(a -> { a.finishRender(text); });
@@ -2211,16 +2227,24 @@ public final class MainActivity extends Activity {
                     notes.delete();
                 }
                 addToAlbum(chosen);
+                // The files are out. Now the session notes the take as saved, on storage, before saying so.
+                RoundStore.Round now = onMain(() -> { chosen.saved = true; return snapshotRound(); });
+                String notKept = null;
+                try {
+                    RoundStore.save(roundFile(), now);
+                } catch (IOException | RuntimeException e) {
+                    notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                }
+                final String said = notKept == null ? "Saved to Download/Master Room"
+                        : "Saved to Download/Master Room. The session could not note it (" + notKept + ")";
                 main.post(() -> {
                     saving = false;
-                    chosen.saved = true;
-                    saveRoundLater();
                     remember("saved", chosen.take);
                     RenderService.end(app, "Saved to Download/Master Room");
                     ui(a -> {
                         a.refreshCompare();
                         a.refreshAlbum();
-                        Toast.makeText(a, "Saved to Download/Master Room", Toast.LENGTH_LONG).show();
+                        Toast.makeText(a, said, Toast.LENGTH_LONG).show();
                     });
                 });
             } catch (Throwable e) {
@@ -2263,21 +2287,26 @@ public final class MainActivity extends Activity {
 
     private static File roundFile() { return new File(app.getExternalFilesDir(null), "masters.properties"); }
 
-    /** Takes a copy of the round on the main thread, where it changes, and writes it on the worker. */
-    private static void saveRoundLater() {
-        final RoundStore.Round r = snapshotRound();
-        worker.execute(() -> {
-            try { RoundStore.save(roundFile(), r); } catch (IOException | RuntimeException ignored) { }
-        });
+    /** Runs on the main thread, where the session lives, and waits for the answer. */
+    private static <T> T onMain(java.util.concurrent.Callable<T> job) throws Exception {
+        java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(job);
+        main.post(task);
+        return task.get();
     }
 
+    /** The round as it stands now. Main thread only. */
     private static RoundStore.Round snapshotRound() {
+        return roundOf(items, song, songUri, metaNow, roundLabel, sheet, level, sourceFlatPeaks, new double[]{refPunch, refWidth, refLow}, targetMid);
+    }
+
+    private static RoundStore.Round roundOf(List<Item> list, String songName, Uri uri, String meta, String label, String sheetText,
+                                            double lvl, int flat, double[] refs, double[] target) {
         RoundStore.Round r = new RoundStore.Round();
-        r.song = song; r.uri = songUri == null ? "" : songUri.toString(); r.meta = metaNow; r.label = roundLabel;
-        r.sheet = sheet; r.level = level; r.flat = sourceFlatPeaks;
-        r.refs = new double[]{refPunch, refWidth, refLow};
-        r.target = targetMid;
-        for (Item i : items) {
+        r.song = songName; r.uri = uri == null ? "" : uri.toString(); r.meta = meta; r.label = label;
+        r.sheet = sheetText; r.level = lvl; r.flat = flat;
+        r.refs = refs;
+        r.target = target;
+        for (Item i : list) {
             if (i.files == null && !"Source".equals(i.take)) continue;
             RoundStore.Entry e = new RoundStore.Entry();
             e.name = i.name; e.take = i.take; e.lufs = i.lufs; e.lra = i.lra; e.truePeak = i.truePeak; e.punch = i.punch;
