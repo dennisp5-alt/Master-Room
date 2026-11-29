@@ -303,6 +303,62 @@ public class StabilityTest {
         r.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, MediaStore.MediaColumns.RELATIVE_PATH + "=?", new String[]{TEST_FOLDER + "/"});
     }
 
+    @Test public void losslessExportFormatsPublishExactlyTheChosenFiles() throws Exception {
+        ContentResolver resolver = app.getContentResolver();
+        wipeTestFolder(resolver);
+        File master = new File(dir(), "lossless-choices-source.wav");
+        Wav.write(master, songLike(48000, 3, 17), 24);
+        Release.Info info = new Release.Info();
+        info.title = "Format Check";
+        info.artist = "Master Room";
+        info.year = "2026";
+        for (ExportFormat format : ExportFormat.values()) {
+            String base = "choice_" + format.name().toLowerCase(Locale.US);
+            Exporter exporter = new Exporter(resolver, MediaStore.Downloads.EXTERNAL_CONTENT_URI, TEST_FOLDER);
+            ExportPackage.publish(exporter, master, dir(), base, info,
+                    "Actual session report for " + base, format);
+            List<String> expected = format.files(base);
+            List<String> actual = namesIn(resolver);
+            int count = 0;
+            for (String name : actual) {
+                if (!name.startsWith(base + "_")) continue;
+                count++;
+                assertTrue(format + " published an unwanted file " + name, expected.contains(name));
+                assertFalse("MP3 must not be in normal delivery", name.endsWith(".mp3"));
+                assertFalse("16-bit WAV must not be in normal delivery", name.contains("16bit"));
+            }
+            assertEquals(format + " exact export count", expected.size(), count);
+            for (String name : expected) assertTrue(format + " missing " + name, actual.contains(name));
+            if (format.flac) {
+                // Verify actual bytes written through Android MediaStore (not just the temp file).
+                int flacIndex = format.wav ? 1 : 0;
+                File fromStore = new File(dir(), base + "-retrieved.flac");
+                try (FileOutputStream out = new FileOutputStream(fromStore)) {
+                    out.write(read(resolver, exporter.uris().get(flacIndex)));
+                }
+                Flac.verify(fromStore, master);
+                fromStore.delete();
+            }
+            int reportIndex = (format.wav ? 1 : 0) + (format.flac ? 1 : 0);
+            String report = new String(read(resolver, exporter.uris().get(reportIndex)),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue("Session report kept with " + format, report.contains("Actual session report"));
+        }
+        // A failed export cannot remove earlier files or leave a half-visible new set.
+        Exporter failing = new Exporter(resolver, MediaStore.Downloads.EXTERNAL_CONTENT_URI, TEST_FOLDER);
+        try {
+            ExportPackage.publish(failing, new File(dir(), "does-not-exist.wav"), dir(),
+                    "failed_lossless", info, "notes", ExportFormat.WAV);
+            fail("A missing master must fail the save");
+        } catch (IOException expected) {
+            for (String name : namesIn(resolver))
+                assertFalse("Partial export must be rolled back", name.startsWith("failed_lossless"));
+        }
+        assertTrue("Prior good FLAC remains", namesIn(resolver).contains("choice_flac_24bit.flac"));
+        wipeTestFolder(resolver);
+        master.delete();
+    }
+
     @Test public void savesAreWholeOrNotAtAll() throws Exception {
         ContentResolver r = app.getContentResolver();
         wipeTestFolder(r);
