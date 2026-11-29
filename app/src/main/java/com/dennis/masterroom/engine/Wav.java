@@ -66,8 +66,12 @@ public final class Wav {
     public static Audio read(InputStream in) throws IOException { return read(in, -1); }
 
     /** @param length bytes in the whole stream, or -1 if not known */
-    public static Audio read(InputStream in, long length) throws IOException {
+    public static Audio read(InputStream in, long length) throws IOException { return read(in, length, null); }
+
+    /** As read, and copies the file's format into into (when given), so the caller can say what the source is. */
+    public static Audio read(InputStream in, long length, Header into) throws IOException {
         Header h = parse(in, length);
+        if (into != null) { into.format = h.format; into.channels = h.channels; into.rate = h.rate; into.bits = h.bits; into.dataStart = h.dataStart; into.frames = h.frames; }
         int bits = h.bits, format = h.format, channels = h.channels;
         int bytes = bits / 8, frameBytes = h.frameBytes();
         // Known size (checked against the file): allocate once. Unknown or unproven: grow as it arrives.
