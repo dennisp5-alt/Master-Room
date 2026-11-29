@@ -33,9 +33,26 @@ public class RestoreTest {
     private final Context app = ins.getTargetContext();
 
     @Test public void comesBackAfterProcessDeath() throws Exception {
+        Properties p = new Properties();
+        try (FileInputStream in = new FileInputStream(new File(app.getExternalFilesDir(null), "masters.properties"))) { p.load(in); }
+        String song = p.getProperty("song");
         Activity a = launch();
         assertTrue("masters come back after the process was killed", waitFor(a, "LEVEL MATCH", 30000));
+        // Saves are named from the title box: after a restart it must hold the song's name, not "song".
+        final String[] title = {null};
+        ins.runOnMainSync(() -> title[0] = titleBox(a.getWindow().getDecorView()));
+        assertTrue("title box after restart is '" + title[0] + "', expected '" + song + "'", song != null && song.equals(title[0]));
         a.finish();
+    }
+
+    /** The text of the release panel's title box (the first text field), visible or not. */
+    private static String titleBox(View v) {
+        if (v instanceof android.widget.EditText) return ((TextView) v).getText().toString();
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) { String t = titleBox(g.getChildAt(i)); if (t != null) return t; }
+        }
+        return null;
     }
 
     @Test public void damagedSessionStillOpens() throws Exception {

@@ -138,6 +138,12 @@ public final class MainActivity extends Activity {
     private Button backToTakes;
     private ImageView releaseChevron;
     private EditText titleField, artistField, albumField, yearField, trackField, isrcField;
+    /**
+     * The title as typed, kept across screen rebuilds; null means "use the song's name". The title
+     * box used to be filled once, when the screen was built, before the last session was restored,
+     * so after Android closed the app it held the placeholder "song" and saves were named "song_...".
+     */
+    private static String titleNow;
 
     private static final boolean[] stageDone = new boolean[STAGES.length];
     private static Target.Style style = Target.Style.COUNTRY;
@@ -249,7 +255,22 @@ public final class MainActivity extends Activity {
     }
 
     /** Puts the screen back to wherever the session has got to. */
+    private boolean fillingTitle;
+
+    /** A real song name, not the placeholder used before anything is loaded. */
+    private static boolean realSong() { return song != null && !song.isEmpty() && !song.equals("song"); }
+
+    /** Puts the typed title, or else the song's name, in the title box. */
+    private void fillTitle() {
+        String want = titleNow != null ? titleNow : realSong() ? song : "";
+        if (want.equals(titleField.getText().toString())) return;
+        fillingTitle = true;
+        titleField.setText(want);
+        fillingTitle = false;
+    }
+
     private void restore() {
+        fillTitle();
         if (hasSource()) {
             songName.setText(song);
             songMeta.setText(metaNow);
@@ -687,6 +708,8 @@ public final class MainActivity extends Activity {
         if (stemSet == null) { pick(PICK_STEMS); return; }
         clearStems();
         song = "song";
+        titleNow = null;
+        fillTitle();
         songName.setText("No song loaded");
         songAction.setText("Load");
         setMeta("Choose an audio file");
@@ -904,7 +927,8 @@ public final class MainActivity extends Activity {
                     ui(a -> {
                         a.statusLine.setText(statusNow);
                         a.songName.setText(song);
-                        a.titleField.setText(song);
+                        titleNow = null;
+                        a.fillTitle();
                         a.songAction.setText("Change");
                         Look.enable(a.masterButton, true);
                         a.resetPath(false);
@@ -1399,7 +1423,16 @@ public final class MainActivity extends Activity {
         releasePanel.setBackground(Look.metal(8));
         releasePanel.setVisibility(View.GONE);
         SharedPreferences prefs = getSharedPreferences("release", MODE_PRIVATE);
-        titleField = parts.field(releasePanel, "TITLE", song, 8);
+        titleField = parts.field(releasePanel, "TITLE", "", 8);
+        titleField.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence t, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence t, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable e) {
+                if (fillingTitle) return;
+                String t = e.toString().trim();
+                titleNow = t.isEmpty() ? null : t;
+            }
+        });
         artistField = parts.field(releasePanel, "ARTIST", prefs.getString("artist", ""), 8);
         albumField = parts.field(releasePanel, "ALBUM", prefs.getString("album", ""), 8);
         yearField = parts.field(releasePanel, "YEAR", prefs.getString("year", ""), 8);
@@ -1869,7 +1902,8 @@ public final class MainActivity extends Activity {
             songUri = uri; song = nameOf(uri);
             Access.releaseAllBut(this, uri);
             songName.setText(song);
-            titleField.setText(song);
+            titleNow = null;
+            fillTitle();
             setMeta("Measuring");
             songAction.setText("Change");
             Look.enable(masterButton, true);
@@ -2289,7 +2323,10 @@ public final class MainActivity extends Activity {
     private Release.Info releaseInfo() {
         Release.Info i = new Release.Info();
         i.title = titleField.getText().toString().trim();
-        if (i.title.isEmpty()) i.title = song;
+        // Never the placeholder: the song's name, else the last mastered song's, else a plain name.
+        if (i.title.isEmpty() || i.title.equals("song")) {
+            i.title = realSong() ? song : masteredSong != null && !masteredSong.isEmpty() && !masteredSong.equals("song") ? masteredSong : "Master Room master";
+        }
         i.artist = artistField.getText().toString().trim();
         i.album = albumField.getText().toString().trim();
         i.year = yearField.getText().toString().trim();
@@ -2448,6 +2485,7 @@ public final class MainActivity extends Activity {
         Access.releaseAllBut(app, songUri);
         if (songUri != null) checkStillThere(songUri, source.isFile());
         metaNow = r.meta;
+        titleNow = null;
         sourceNow = SourceInfo.parse(r.source);
         roundLabel = r.label;
         sheet = r.sheet;
