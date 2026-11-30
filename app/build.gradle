@@ -11,8 +11,8 @@ android {
         applicationId 'com.dennis.masterroom.trial'
         minSdk 29
         targetSdk 34
-        versionCode 23
-        versionName '0.8.6-genre-blend-trial'
+        versionCode 24
+        versionName '0.8.7-faster-render-trial'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

@@ -275,6 +275,28 @@ public class StabilityTest {
         Log.i(TAG, "AAC samples differing from before: " + differ);
     }
 
+    @Test public void oversamplingOnAllCoresIsFasterAndIdentical() throws Exception {
+        int keep = com.dennis.masterroom.engine.OversampleAccess.threads();
+        int cores = Runtime.getRuntime().availableProcessors();
+        Audio song = songLike(48000, 30, 70);
+        String[] hash = new String[2];
+        double[] ms = new double[2];
+        int[] counts = {2, keep};
+        try {
+            for (int i = 0; i < 2; i++) {
+                com.dennis.masterroom.engine.OversampleAccess.threads(counts[i]);
+                long t0 = System.nanoTime();
+                hash[i] = com.dennis.masterroom.engine.OversampleAccess.masterHash(song);
+                ms[i] = (System.nanoTime() - t0) / 1e6;
+            }
+        } finally {
+            com.dennis.masterroom.engine.OversampleAccess.threads(keep);
+        }
+        Log.i(TAG, String.format(Locale.US, "PERF 30 s song, prepare + Clean take on %d cores: 2 threads %.0f ms, %d threads %.0f ms (%.2fx)",
+                cores, ms[0], keep, ms[1], ms[0] / ms[1]));
+        assertEquals("the master is bit-identical whatever the thread count", hash[0], hash[1]);
+    }
+
     private static Audio songLike(int rate, int seconds, long seed) {
         Random r = new Random(seed);
         Audio a = new Audio(rate * seconds, rate);

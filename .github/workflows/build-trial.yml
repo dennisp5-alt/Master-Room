@@ -62,6 +62,11 @@ jobs:
           java -Xmx1g -cp build/host com.dennis.masterroom.engine.FlacChecks | tee flac.txt
           ! grep -q "skipped" flac.txt
           java -cp build/host com.dennis.masterroom.engine.ReportChecks
+      - name: Render speed (oversampler on all cores, bit-identical)
+        run: |
+          echo "cores: $(nproc)"
+          java -Xmx2g -cp build/host com.dennis.masterroom.engine.SpeedChecks
+          java -Xmx2g -cp build/host com.dennis.masterroom.engine.RenderProfile 120 2
       - name: Genre blend checks and single-genre preservation against v0.8.5
         run: |
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreBlendChecks

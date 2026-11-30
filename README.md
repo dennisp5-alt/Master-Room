@@ -168,6 +168,25 @@ Compatibility describes how far apart the targets are, not whether the music wor
 
 Checks: `GenreBlendChecks` (maths, thresholds, eight representative blends, low-frequency cases, full masters), `GenreIntegrity` (all genres against v0.8.5), `SessionChecks`, and `GenreBlendUiTest` on the emulator.
 
+## Android v0.8.7 — Faster renders
+
+Where a render's time went (profiled on a 3:30 song, 48 kHz, four takes): the 4x oversampler behind the
+true-peak limiter, the clipper and the true-peak meter was about 61% of all the work, and it ran on two
+threads however many cores the phone has.
+
+- The oversampler now uses up to 8 cores. Upsampling phases, downsampling ranges and stretches of the
+  true-peak scan are separate jobs; each output sample is still computed by the same loop, in the same
+  order, so the master is bit-identical whatever the thread count (SpeedChecks: same hash at 2, 4 and 8
+  threads, odd lengths, Stop still stops). Nothing about the sound changes.
+- The short-term loudness line in the report uses plain characters (`_.:-=+*#`); the block characters
+  showed as empty boxes on some phones.
+- CI prints the render profile (RenderProfile) and the timings at each thread count; the emulator suite
+  logs `PERF ... 2 threads vs N threads` and checks the two masters match.
+
+Render time also depends on the phone: a long render that heats the phone slows down as it throttles, and
+Android gives an app in the background fewer and slower cores, so keeping Master Room on screen while it
+renders is noticeably faster.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`

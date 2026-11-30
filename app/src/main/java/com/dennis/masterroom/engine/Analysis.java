@@ -124,7 +124,8 @@ public final class Analysis {
 
     // Words -------------------------------------------------------------------------------------
 
-    private static final String BARS = "▁▂▃▄▅▆▇█";
+    /** Eight steps from quiet to loud, in characters every phone font has (block characters showed as empty boxes). */
+    private static final String BARS = "_.:-=+*#";
 
     /** Short-term loudness across the song as one line of bars (top = the song's loudest moment, bottom 20 LU below). */
     public static String history(Profile p, int columns) {
