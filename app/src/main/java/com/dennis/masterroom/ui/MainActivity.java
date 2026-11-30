@@ -684,7 +684,7 @@ public final class MainActivity extends Activity {
             Look.type(add, Look.label, 12, Look.AMBER);
             add.setLetterSpacing(0.01f);
             add.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-            blendBox.addView(add, Parts.line(Look.dp(40), 0));
+            blendBox.addView(add, Parts.line(Look.dp(48), 0));
             return;
         }
         int[] pct = blend.percents();
@@ -697,21 +697,21 @@ public final class MainActivity extends Activity {
             chip.setMaxLines(1);
             chip.setPadding(Look.dp(4), 0, Look.dp(4), 0);
             chip.setContentDescription((i == 0 ? "Primary genre " : "Make primary ") + st.label);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Look.dp(40), 1);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Look.dp(48), 1);
             size.setMargins(Look.dp(3), 0, 0, 0);
             chips.addView(chip, size);
             Button x = parts.link("\u00D7", v -> removeGenre(at));
             Look.type(x, Look.strong, 16, Look.DIM);
             x.setContentDescription("Remove " + st.label);
-            chips.addView(x, new LinearLayout.LayoutParams(Look.dp(30), Look.dp(40)));
+            chips.addView(x, new LinearLayout.LayoutParams(Look.dp(48), Look.dp(48)));
         }
         if (blend.size() < GenreBlend.MOST) {
             Button plus = parts.link("+", v -> startAdding());
             Look.type(plus, Look.strong, 18, Look.AMBER);
             plus.setContentDescription("Add a genre to the blend");
-            chips.addView(plus, new LinearLayout.LayoutParams(Look.dp(36), Look.dp(40)));
+            chips.addView(plus, new LinearLayout.LayoutParams(Look.dp(48), Look.dp(48)));
         }
-        blendBox.addView(chips, Parts.line(Look.dp(40), 0));
+        blendBox.addView(chips, Parts.line(Look.dp(48), 0));
 
         LinearLayout presets = parts.row();
         GenreBlend.Preset now = GenreBlend.presetOf(blend.weights());
@@ -720,11 +720,11 @@ public final class MainActivity extends Activity {
                 if (p != GenreBlend.Preset.CUSTOM) setGenres(blend.styles(), GenreBlend.preset(p, blend.size(), blend.weights()));
             });
             Look.type(b, Look.strong, 12, p == now ? Look.BG : Look.TEXT);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Look.dp(36), 1);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, Look.dp(48), 1);
             size.setMargins(Look.dp(3), 0, Look.dp(3), 0);
             presets.addView(b, size);
         }
-        blendBox.addView(presets, Parts.line(Look.dp(36), 6));
+        blendBox.addView(presets, Parts.line(Look.dp(48), 6));
 
         if (blend.size() == 2) {
             final TextView balance = parts.text(blend.style(0).label + " " + pct[0] + "  \u00B7  " + blend.style(1).label + " " + pct[1], Look.mono, 12, Look.DIM);
@@ -745,7 +745,7 @@ public final class MainActivity extends Activity {
                     setGenres(blend.styles(), new double[]{p / 100.0, (100 - p) / 100.0});
                 }
             });
-            blendBox.addView(bar, Parts.line(Look.dp(36), 2));
+            blendBox.addView(bar, Parts.line(Look.dp(48), 2));
         } else {
             for (int i = 0; i < blend.size(); i++) {
                 final int at = i;
@@ -754,15 +754,15 @@ public final class MainActivity extends Activity {
                 Button less = parts.link("\u2212", v -> setGenres(blend.styles(), GenreBlend.adjust(blend.weights(), at, blend.weight(at) - 0.05)));
                 less.setContentDescription("Less " + blend.style(i).label);
                 Look.type(less, Look.strong, 16, Look.AMBER);
-                row.addView(less, new LinearLayout.LayoutParams(Look.dp(40), Look.dp(36)));
+                row.addView(less, new LinearLayout.LayoutParams(Look.dp(48), Look.dp(48)));
                 TextView value = parts.text(pct[i] + "%", Look.mono, 13, Look.TEXT);
                 value.setGravity(android.view.Gravity.CENTER);
                 row.addView(value, new LinearLayout.LayoutParams(Look.dp(48), Parts.WRAP));
                 Button more = parts.link("+", v -> setGenres(blend.styles(), GenreBlend.adjust(blend.weights(), at, blend.weight(at) + 0.05)));
                 more.setContentDescription("More " + blend.style(i).label);
                 Look.type(more, Look.strong, 16, Look.AMBER);
-                row.addView(more, new LinearLayout.LayoutParams(Look.dp(40), Look.dp(36)));
-                blendBox.addView(row, Parts.line(Look.dp(36), 2));
+                row.addView(more, new LinearLayout.LayoutParams(Look.dp(48), Look.dp(48)));
+                blendBox.addView(row, Parts.line(Look.dp(48), 2));
             }
         }
 
