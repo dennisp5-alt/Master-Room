@@ -283,7 +283,7 @@ public final class GenreBlend {
         }
         b.append("Target source: ").append(source(commercial)).append('\n');
         Compatibility c = compatibility(commercial);
-        if (c != null) b.append(String.format(Locale.US, "Compatibility: %s (%s and %s are %.2f dB apart; most in the %s, %.1f dB; low lean %s)%n",
+        if (c != null) b.append(String.format(Locale.US, "Compatibility: %s (%s and %s are %.2f dB apart; most in the %s, %.1f dB; bass roll-off %s)%n",
                 c.words, c.a.label, c.b.label, c.distanceDb, c.mostDifferent, c.mostDifferentDb, c.rollOffApartHz < 1 ? "the same" : String.format(Locale.US, "%.0f Hz apart", c.rollOffApartHz)));
         if (isBlend()) b.append(effective(commercial)).append('\n');
         if (!lowEndNote.isEmpty()) b.append(lowEndNote).append('\n');

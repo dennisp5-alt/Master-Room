@@ -252,7 +252,7 @@ public final class Engineer {
         p.at("Finding the verses and choruses", 7);
         Sections.Plan plan = Sections.find(clean);
         if (plan.active()) s.notes.add(String.format(Locale.US, "Sections: %d found, big ones %.0f%% of the song. Quieter: %s. Bigger: %s. Vocal lift in big sections %+.1f dB",
-                plan.sections, plan.bigPercent, plan.quiet.describe(), plan.loud.describe(), plan.vocalDb));
+                plan.sections, plan.bigPercent, moves(plan.quiet), moves(plan.loud), plan.vocalDb));
         else s.notes.add("Sections: no clear difference to work with");
         double[] wanted = intended(m);
         p.at("Linear-phase EQ, mid and side", 8);
@@ -601,5 +601,11 @@ public final class Engineer {
         }
         out.gain = safe > Double.NEGATIVE_INFINITY && gain > safe ? safe : gain;
         return out;
+    }
+
+    /** A section's EQ moves as plain words for the notes ("Lows (below 90 Hz) +0.8 dB, Air ..."), or "none". */
+    private static String moves(Eq.Moves m) {
+        java.util.List<String> d = m.describe();
+        return d.isEmpty() ? "none" : String.join(", ", d);
     }
 }

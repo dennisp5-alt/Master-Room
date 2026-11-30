@@ -187,6 +187,16 @@ Render time also depends on the phone: a long render that heats the phone slows 
 Android gives an app in the background fewer and slower cores, so keeping Master Room on screen while it
 renders is noticeably faster.
 
+## Android v0.8.8 — Render notes
+
+- Renders already run under a foreground service with a wake lock, and keep the screen on while Master
+  Room is open. The session sheet now also says how much of a render was spent with Master Room off screen
+  ("Finished in 6.6 minutes, 2.0 of them with Master Room off screen"), because Android gives an app there
+  fewer and slower cores (the same song took 31.2 minutes in 0.8.6 and 6.6 minutes kept on screen in 0.8.7).
+- Report wording: the Sections line lists its EQ moves plainly (no brackets, "none" when there are none),
+  and the genre compatibility line says "bass roll-off N Hz apart" instead of "low lean".
+- Text only: the audio is bit-identical to 0.8.7.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`

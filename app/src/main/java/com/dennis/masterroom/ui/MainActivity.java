@@ -304,6 +304,32 @@ public final class MainActivity extends Activity {
         if (restoreNote != null) { Toast.makeText(this, restoreNote, Toast.LENGTH_LONG).show(); restoreNote = null; }
     }
 
+    /**
+     * How long a render spent with Master Room off screen (switched away, or the screen off). Android
+     * gives an app there fewer and slower cores, so the sheet says how much of the time was spent that way.
+     * Written on the main thread, read by the render when it finishes.
+     */
+    private static volatile long awayFrom = 0, awayTotal = 0;
+
+    @Override protected void onPause() {
+        super.onPause();
+        if (awayFrom == 0) awayFrom = System.nanoTime();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        long from = awayFrom;
+        if (from != 0) { awayTotal += System.nanoTime() - from; awayFrom = 0; }
+    }
+
+    static String finishedLine(long nanos) {
+        long from = awayFrom;
+        double away = (awayTotal + (from != 0 ? System.nanoTime() - from : 0)) / 60e9;
+        String line = String.format(Locale.US, "%nFinished in %.1f minutes", nanos / 60e9);
+        if (away >= 0.1) line += String.format(Locale.US, ", %.1f of them with Master Room off screen (Android runs it more slowly there)", Math.min(away, nanos / 60e9));
+        return line;
+    }
+
     @Override protected void onDestroy() {
         if (current == this) current = null;
         // Closed for good, with nothing running: free the speaker and the playback thread. The
@@ -2293,6 +2319,8 @@ public final class MainActivity extends Activity {
         progressNow = 0;
         progress.setProgress(0);
         RenderService.begin(app);
+        awayTotal = 0;
+        if (awayFrom != 0) awayFrom = System.nanoTime();
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         final PowerManager.WakeLock lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "masterroom:render");
         lock.acquire(60 * 60 * 1000L);
@@ -2387,7 +2415,7 @@ public final class MainActivity extends Activity {
                 final String text = Engineer.sheet(session, results) + albumCheck(results)
                         + "\n\nGENRE\n" + genres.report(commercialNow, genresOverridden)
                         + Reports.source(info, before, sourceProfile, stems != null) + takeReports
-                        + String.format(Locale.US, "%nFinished in %.1f minutes", (System.nanoTime() - t0) / 60e9);
+                        + finishedLine(System.nanoTime() - t0);
                 for (Item i : made) i.notes = text;
                 // Only now do the old takes move aside, so stopping loses nothing.
                 player.clear();
