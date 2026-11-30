@@ -35,6 +35,26 @@ public final class Streaming {
         }
     }
 
+    /**
+     * The phone's wording: the master's own true peak, then the peaks measured after each local
+     * encode and decode, as a diagnostic. No lossy result is required to stay under the master's
+     * ceiling, because encoders overshoot between samples. These are this phone's and LAME's
+     * encoders, not Spotify's own processing.
+     */
+    public static String describe(Report r, double masterTruePeakDb) {
+        StringBuilder b = new StringBuilder(String.format(Locale.US, "Master true peak %.1f dBTP.", masterTruePeakDb));
+        if (r == null || r.lines.isEmpty()) return b.append(" The encoding check could not be run on this phone.").toString();
+        b.append(" After encoding (diagnostic):");
+        for (int i = 0; i < r.lines.size(); i++) {
+            Line l = r.lines.get(i);
+            b.append(i == 0 ? " " : ", ").append(String.format(Locale.US, "%s %.1f dBTP", l.name, l.truePeakDb));
+        }
+        b.append(". Lossy encoding often adds a few tenths of a dB between samples");
+        b.append(r.worstPeakDb > 0 ? "; over 0 dBTP it may distort in a player that does not leave headroom." : "; nothing went over 0 dBTP.");
+        b.append(" Local encoders, not Spotify's own processing.");
+        return b.toString();
+    }
+
     /** Set by the app. Tests run without it. */
     public static volatile Codec phoneCodec;
 
@@ -47,7 +67,7 @@ public final class Streaming {
         try {
             Audio piece = Resample.to(loudest(master), 44100);
             double lufs = Loudness.measure(piece).integrated;
-            File wav = File.createTempFile("streaming", ".wav"), mp3 = File.createTempFile("streaming", ".mp3");
+            File wav = File.createTempFile("mr-streaming-", ".wav", Engineer.workDir()), mp3 = File.createTempFile("mr-streaming-", ".mp3", Engineer.workDir());
             try {
                 Wav.write(wav, piece, 16);
                 for (int kbps : new int[]{320, 128}) {

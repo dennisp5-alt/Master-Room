@@ -340,9 +340,18 @@ public class UiSmokeTest {
                 new String[]{android.provider.MediaStore.MediaColumns.DISPLAY_NAME, android.provider.MediaStore.MediaColumns.SIZE}, null, null, null)) {
             while (c != null && c.moveToNext()) if (c.getLong(1) > 0) saved.add(c.getString(0));
         }
-        for (String f : new String[]{"Smoke Song_Warm_24bit.wav", "Smoke Song_Warm_16bit_44k.wav", "Smoke Song_Warm_320k.mp3", "Smoke Song_Warm_session.txt"}) {
-            assertTrue("Missing " + f + " in " + saved, saved.contains(f));
+        // Fresh installs use lossless FLAC by default; do not publish the legacy MP3/16-bit files.
+        String flacName = "Smoke Song_Warm_24bit.flac", reportName = "Smoke Song_Warm_session.txt";
+        assertTrue("Missing 24-bit FLAC in " + saved, saved.contains(flacName));
+        assertTrue("Missing session report in " + saved, saved.contains(reportName));
+        int published = 0;
+        for (String file : saved) {
+            if (!file.startsWith("Smoke Song_Warm_")) continue;
+            published++;
+            assertTrue("Unwanted delivery file: " + file,
+                    file.equals(flacName) || file.equals(reportName));
         }
+        assertEquals("Only lossless FLAC and the report are delivered by default", 2, published);
 
         tap("Session Sheet");
         ins.waitForIdleSync();
@@ -448,6 +457,29 @@ public class UiSmokeTest {
         assertTrue("The sheet says what happened to the stems", hasText("Vocals stem:") && hasText("Guitar stem:") && hasText("Auto balance:"));
         shot("stems_sheet");
         activity.finish();
+    }
+
+    /**
+     * Masters a new song and returns the moment the takes are shown. tools/run_smoke.sh force-stops
+     * the app straight after, and RestoreTest then checks this round came back: a finished master
+     * must already be on storage when the app says it is done.
+     */
+    @Test public void masterThenStop() throws Exception {
+        File dir = app.getExternalFilesDir(null);
+        File song = new File(dir, "Kill_Test.wav");
+        Wav.write(song, song(14, 7, 0.6), 24);
+        answerPicker(song);
+        activity = ins.startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        ins.waitForIdleSync();
+        SystemClock.sleep(1000);
+        if (find("Back") != null && find("LEVEL MATCH") != null) tap("Back");
+        scroll(false);
+        tap(find("Load") != null ? "Load" : "Change");
+        waitFor("the new song measured", 120000, () -> hasText("Kill_Test") && !hasText("Measuring"));
+        scroll(true);
+        tap("MASTER IT");
+        // The compare screen opens only when the round is finished.
+        waitFor("takes of the new song", 20 * 60 * 1000, () -> find("LEVEL MATCH") != null);
     }
 
     private View firstWithText(String part) {

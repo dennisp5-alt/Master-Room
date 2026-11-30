@@ -25,7 +25,7 @@ makes its decisions once, and leaves the final call to level-matched listening.
 | Density | `Density`: on loud masters, eases each band's loudest moments so the limiter does less |
 | Check before delivery | `Distortion`: compares audio before and after the loudness stage, judges what was added against what the music hides, then eases clipping or level until it is clean |
 | Streaming check | `Streaming`: encodes the loudest 12 seconds to MP3 and AAC, decodes them and measures the true peak that comes back |
-| Dither and deliver | `Wav`, `Resample`, `Release`: 24-bit at source rate, 16-bit 44.1 kHz, tagged 320 kbps MP3 |
+| Dither and deliver | `Wav`, `Flac`, `Release`: preserve the 24-bit native-rate master; publish FLAC, WAV or both as chosen. Internal 16-bit WAV and MP3 support remain for codec checks, not automatic delivery. |
 | Decide by ear | `AbPlayer`: level-matched, gapless, optional blind test, imports a Stem Lab master |
 
 Three takes: Clean, Warm, Punch. -14 LUFS uses a -1 dBTP ceiling; louder targets use -2 dBTP.
@@ -40,6 +40,162 @@ judging sound.
 Tuning still to be done by ear: the built-in tone curve, colour amounts, take settings, and how
 much of the peak work the clipper should take (set on Brand New Boots: up to 2 dB of the ordinary
 peak level, 2.5 dB on Punch).
+
+## Stability checks (Android 0.8.2 and 0.8.3)
+
+- `tools/check/WavChecks.java`: every valid WAV format (8/16/24/32-bit PCM, 32/64-bit float,
+  plain and extensible, mono and stereo, 44.1 to 192 kHz) decodes exactly. Damaged files are
+  refused with a reason and without a big allocation (run under `-Xmx64m`): cut short, false
+  chunk sizes, huge declared sizes, bad or extended headers, unsupported formats, more than two
+  channels, and data before the format chunk.
+- `tools/check/.../WorkFileChecks.java`: every session has its own working copy, no session deletes
+  another's, and stopping or failing leaves nothing behind.
+- `tools/check/.../ui/SessionChecks.java`: old saved sessions load. One bad take never loses the
+  others. Damaged or half-written files fall back to the last good copy.
+- `tools/check/.../AudioIntegrity.java`: masters the same material with Clean, Warm and Punch at
+  every target, and hashes every master and delivered file. CI runs it against main's engine in
+  the same job, and any difference fails the build.
+- `app/src/androidTest/.../ui/StabilityTest.java` runs on the emulator. It covers decoding WAV,
+  MP3, AAC and Opus, AAC compared with the previous code, saves that fail partway, a player
+  stress test, and a service stopped before it starts. `RestoreTest` runs after a force-stop
+  (process death), and again with a damaged session.
+
+Phone length limits. Memory was measured as the smallest heap that completes a master:
+- 3:44 at 48 kHz fails at 215 MB and works at 250 MB.
+- 7:28 at 48 kHz fails at 420 MB and works at 470 MB.
+
+That is about 30 MB plus 1 MB per 48,900 frames at −14 LUFS. Louder targets need more, because the distortion check works harder. At −10, a 3:44 song fails at 280 MB, 5:50 works in 464 MB and 6:46 doesn't, which comes to about 1 MB per 36,000 frames. Louder targets therefore have their own limits, checked when you press Master It. From the phone's own large heap (`largeHeap` stays on):
+- **Tested limit:** (heap − 48 MB for the screens − 30 MB) × 45,000 frames, an 8% margin. CI masters a song exactly this long, from one file and from stems, in 464 MB.
+- **Hard limit:** (heap − 30 MB) × 48,900 frames. Longer files are refused when opened.
+- **Between the two:** the song is tried with a warning. If memory runs out, the app says so and keeps the session.
+
+On a 512 MB large heap (expected on the Galaxy S23 Ultra; the app reads the real figure at start):
+
+| Sample rate | Tested at −14 | Hard at −14 | Tested louder (−12 to −10) | Hard louder |
+|---|---|---|---|---|
+| 44.1 kHz | 7:22 | 8:54 | 5:47 | 6:57 |
+| 48 kHz | 6:46 | 8:11 | 5:19 | 6:24 |
+| 96 kHz | 3:23 | 4:05 | 2:39 | 3:12 |
+| 192 kHz | 1:41 | 2:02 | 1:19 | 1:36 |
+
+For louder targets the tested limit is (heap − 48) MB × 33,000 frames and the hard limit is heap × 36,000 frames. CI also masters a 5:19 song at −10 in 464 MB. A song past a hard limit is refused when Master It is pressed, with the reason (at −10 it may say that −14 fits).
+
+No minimum is promised. A phone with a smaller heap gets a shorter limit.
+
+## Spotify and Suno additions (Android 0.8.3)
+
+- **Targets:** −14 LUFS with a −1 dBTP ceiling by default, and −2 dBTP for louder masters. This logic was already in the engine and is unchanged.
+- **Delivery check:** the session sheet reports the loudness and true peak measured from the saved files (the 16-bit 44.1 kHz WAV is read back). It says whether the target was met. When it wasn't, it says why, for example that the master stopped short rather than squash the song.
+- **Spotify estimate:** Normal −14, Loud −11 and Quiet −19, from Spotify's published rules:
+  - Normal and Quiet turn a song up only as far as −1 dBTP allows.
+  - Loud uses a limiter at −1 dB sample peak.
+
+  It is labelled as an estimate, it is separate from the level-matched A/B, and it is hidden during a blind test.
+- **Encoding diagnostic:** the master's own true peak is shown apart from the peaks measured after local MP3 and AAC encoding. Lossy results are not required to stay under the ceiling. Ogg Vorbis isn't tested because Android has no Vorbis encoder.
+- **FLAC (optional in v0.8.3, selectable in v0.8.4):**
+  - A lossless copy of the 24-bit master at its own sample rate.
+  - Encoded in Java and checked against the WAV sample for sample before it's saved.
+  - `FlacChecks` runs our decoder, ffmpeg and `flac -t`.
+- **Source format:** codec, rate, declared bits and the bits the samples really use. A 16-bit song in a 24-bit file is flagged. MP3 sources get a warning but can still be mastered. FLAC sources are read by the app's own decoder, sample for sample, on every phone (some Android versions hand FLAC over as already-decoded 16-bit PCM).
+- **Measurements, before and after:**
+  - Short-term loudness across the song, and loud against quiet passages (verse against chorus).
+  - Presence and sibilance balance.
+  - The top-end floor between hits (hiss raises it).
+
+  Harshness, sibilance and pumping are not counted as defects, because no simple test tells them apart from the song's own drums.
+- **USB DAC:** the app reports what Android says about bit-perfect output. Playback stays on Android's normal mixed output, and nothing claims to be bit-perfect.
+
+## Android v0.8.4 — Lossless delivery selection
+
+The **Release details → FILES** choice now has three options:
+
+| Selection | Files saved to `Download/Master Room` |
+|---|---|
+| **FLAC** (new default) | `*_24bit.flac` + `*_session.txt` |
+| **WAV** | `*_24bit.wav` + `*_session.txt` |
+| **WAV + FLAC** | Both 24-bit lossless masters + `*_session.txt` |
+
+- The saved WAV and FLAC retain the native master sample rate. FLAC is decoded and compared against the source 24-bit WAV, including checksum/integrity verification, before it becomes visible through MediaStore.
+- Ordinary save operations **no longer publish 320 kbps MP3 or 16-bit/44.1 kHz WAV**. Their generation/decoding libraries and the 16-bit internal master used for listening diagnostics remain in the code unchanged; MP3 and AAC streaming checks continue to run.
+- The app remembers the selected format. When upgrading from 0.8.3, **Also FLAC** maps to **WAV + FLAC** so an existing user's previous preference is respected; old users who did not enable it start with FLAC only. Subsequent selections are persisted independently.
+- The same transactional MediaStore exporter publishes only the chosen files and the report; partial/failed saves are rolled back without removing earlier releases.
+- All 24-bit WAV, FLAC, mastering engine, codec and DesktopCheck checks continue unchanged. CI also runs `ExportFormatChecks` and an Android `StabilityTest.losslessExportFormatsPublishExactlyTheChosenFiles` which checks each file manifest and FLAC integrity after reading back from MediaStore.
+- A new v0.8.4 trial build is intentionally separate from the earlier v0.8.3 Spotify trial. PR #7 is still draft until approved.
+
+## Android v0.8.6 — Intelligent genre blending
+
+**One genre works as before.** Tapping a genre in the list replaces the genre and closes the list, exactly as in v0.8.5. The single-genre target is built from `Target.builtIn`, so every master is PCM-identical. CI masters all 48 genres, plus Commercial for the six research-backed ones, with v0.8.5's engine and this one, and diffs the PCM hashes.
+
+**Blending.** Tap *Blend with another genre* to add a second genre, and a third if you want:
+- The first genre is the primary. Tap a chip to make another genre primary, or × to remove it.
+- Defaults are 70/30 and 60/25/15.
+- Presets: Equal, Crossover (60/40 or 45/35/20), Primary (85/15 or 75/15/10) and Custom.
+- Two genres use a balance slider. Three use ± 5% steps that keep the total at 100%.
+- A genre at 0% has no effect.
+- Removing down to one genre goes back to the plain single choice.
+
+**How the target is built.** Every genre is a curve on the same 31 bands, from the same base shape. The blend is the weighted dB average of those curves, band by band. It is one curve, given to the existing EQ, so it gets the same four moves, strength and maximum correction as a single genre (strength and maximum correction are set only by Commercial). There are no extra stages. Weights change the tone only, never dynamics or loudness.
+
+**Low roll-off.** This is part of each curve, not a protective filter. The 22 Hz subsonic filter, mono below 100 Hz and the low-end dynamics are separate and unchanged.
+
+**Low-frequency check against the song.** Below 160 Hz, where the blend differs from the primary genre's curve:
+- **More low end than the primary:** used only if the song really has low end at 40–63 Hz. It's used in full within 3 dB of what the primary expects, and not at all 9 dB or more short of it.
+- **Less low end than the primary:** used only if the song has build-up. Nothing is taken out up to 2 dB above what the primary expects, and the full reduction applies at 8 dB above.
+
+So a 15% Electronic influence won't add bass to an acoustic song that has none, and 30% Acoustic won't thin an electronic track's real sub-bass. This check uses the existing band measurements. It does not separate the kick from the bass guitar.
+
+**Compatibility.** This is the RMS difference between curves, measured the way the EQ sees them, taken for the widest-apart pair in the blend. The thresholds come from all 1,128 pairs of the 48 genres:
+
+| | Compatible (lower third) | Moderate (up to three quarters) | Significant (review blend) |
+|---|---|---|---|
+| Standard curves | ≤ 0.52 dB | ≤ 1.14 dB | above 1.14 dB |
+| Commercial curves | ≤ 0.54 dB | ≤ 1.25 dB | above 1.25 dB |
+
+Compatibility describes how far apart the targets are, not whether the music works. It never blocks a choice or changes weights.
+
+**Commercial.** Each genre contributes its own curve: the larger research-backed one for Folk, Jazz, R&B / Soul, Funk / Disco, Hip-Hop and Electronic, and the standard one for the rest. The report names which is which, for example "Mixed-source Commercial blend".
+
+**Reference records** still override the genres; the blend isn't mixed into them. The session sheet's GENRE section gives:
+- the blend and primary genre;
+- the target source and compatibility;
+- the effective target as four offsets;
+- the low-frequency decision;
+- whether references override the blend.
+
+**Saving.** Settings keep `style` (the primary, as before) plus `blend`. Sessions record `genres`. Older settings and sessions load as one genre at 100%.
+
+**Primary genre only:** stem auto-balance, *Yours* learning and the reference shelf follow the primary genre, as before.
+
+Checks: `GenreBlendChecks` (maths, thresholds, eight representative blends, low-frequency cases, full masters), `GenreIntegrity` (all genres against v0.8.5), `SessionChecks`, and `GenreBlendUiTest` on the emulator.
+
+## Android v0.8.7 — Faster renders
+
+Where a render's time went (profiled on a 3:30 song, 48 kHz, four takes): the 4x oversampler behind the
+true-peak limiter, the clipper and the true-peak meter was about 61% of all the work, and it ran on two
+threads however many cores the phone has.
+
+- The oversampler now uses up to 8 cores. Upsampling phases, downsampling ranges and stretches of the
+  true-peak scan are separate jobs; each output sample is still computed by the same loop, in the same
+  order, so the master is bit-identical whatever the thread count (SpeedChecks: same hash at 2, 4 and 8
+  threads, odd lengths, Stop still stops). Nothing about the sound changes.
+- The short-term loudness line in the report uses plain characters (`_.:-=+*#`); the block characters
+  showed as empty boxes on some phones.
+- CI prints the render profile (RenderProfile) and the timings at each thread count; the emulator suite
+  logs `PERF ... 2 threads vs N threads` and checks the two masters match.
+
+Render time also depends on the phone: a long render that heats the phone slows down as it throttles, and
+Android gives an app in the background fewer and slower cores, so keeping Master Room on screen while it
+renders is noticeably faster.
+
+## Android v0.8.8 — Render notes
+
+- Renders already run under a foreground service with a wake lock, and keep the screen on while Master
+  Room is open. The session sheet now also says how much of a render was spent with Master Room off screen
+  ("Finished in 6.6 minutes, 2.0 of them with Master Room off screen"), because Android gives an app there
+  fewer and slower cores (the same song took 31.2 minutes in 0.8.6 and 6.6 minutes kept on screen in 0.8.7).
+- Report wording: the Sections line lists its EQ moves plainly (no brackets, "none" when there are none),
+  and the genre compatibility line says "bass roll-off N Hz apart" instead of "low lean".
+- Text only: the audio is bit-identical to 0.8.7.
 
 ## Windows app (trial)
 

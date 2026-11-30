@@ -3,7 +3,9 @@ name: Master Room trial APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability']
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -11,8 +13,12 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gradle/actions/wrapper-validation@v4
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -21,23 +27,88 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.6'
       - name: Engine checks
         run: |
           mkdir -p build/host
-          javac -nowarn -encoding UTF-8 -d build/host $(find app/src/main/java/com/dennis/masterroom/engine app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/EngineChecks.java
+          javac -nowarn -encoding UTF-8 -d build/host $(find app/src/main/java/com/dennis/masterroom/engine app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/*.java
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.EngineChecks
           # A 3:44 song must master inside a tight heap, at both ends of the loudness range.
           javac -nowarn -cp build/host -d build/host tools/MemoryCheck.java
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -14 | tee memory.txt
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -10 | tee -a memory.txt
           java -Xmx300m -Xmn8m -XX:+UseSerialGC -cp build/host MemoryCheck -14 stems | tee -a memory.txt
-          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 3
+          # The phone's tested length on a 512 MB large heap (6:46 at 48 kHz, 3:23 at 96 kHz) must
+          # master, from one file and from stems, in what is left after the 48 MB kept for the screens.
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=406 -cp build/host MemoryCheck -14 | tee -a memory.txt
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=406 -cp build/host MemoryCheck -14 stems | tee -a memory.txt
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=96000 -Dseconds=203 -cp build/host MemoryCheck -14 | tee -a memory.txt
+          # Louder targets need more memory: their own tested length (5:19 at 48 kHz) at -10 LUFS.
+          java -Xmx464m -Xmn8m -XX:+UseSerialGC -Drate=48000 -Dseconds=319 -cp build/host MemoryCheck -10 | tee -a memory.txt
+          test "$(grep -c MEMORY_CHECK_PASS memory.txt)" = 7
+      - name: Stability checks (WAV files, working copies, saved sessions)
+        run: |
+          javac -nowarn -encoding UTF-8 -cp build/host -d build/host tools/check/WavChecks.java app/src/main/java/com/dennis/masterroom/ui/RoundStore.java tools/check/com/dennis/masterroom/ui/SessionChecks.java
+          # Small heap: a reader that trusted a damaged header would run out of memory here.
+          java -Xmx64m -cp build/host WavChecks
+          java -Xmx1g -cp build/host com.dennis.masterroom.engine.WorkFileChecks
+          java -cp build/host com.dennis.masterroom.ui.SessionChecks
+          # Pure-Java tests of FLAC, WAV and dual delivery manifests and migration.
+          javac -nowarn -encoding UTF-8 -cp build/host -d build/host app/src/main/java/com/dennis/masterroom/ui/ExportFormat.java tools/check/com/dennis/masterroom/ui/ExportFormatChecks.java
+          java -cp build/host com.dennis.masterroom.ui.ExportFormatChecks
+      - name: Spotify/Suno checks (FLAC lossless, reports)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq flac ffmpeg > /dev/null
+          # FLAC: our decoder, ffmpeg and flac -t (MD5) must all give back the WAV's samples.
+          java -Xmx1g -cp build/host com.dennis.masterroom.engine.FlacChecks | tee flac.txt
+          ! grep -q "skipped" flac.txt
+          java -cp build/host com.dennis.masterroom.engine.ReportChecks
+      - name: Render speed (oversampler on all cores, bit-identical)
+        run: |
+          echo "cores: $(nproc)"
+          java -Xmx2g -cp build/host com.dennis.masterroom.engine.SpeedChecks
+          java -Xmx2g -cp build/host com.dennis.masterroom.engine.RenderProfile 120 2
+      - name: Genre blend checks and single-genre preservation against v0.8.5
+        run: |
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreBlendChecks
+          # Every genre (and Commercial for the research-backed ones) mastered with v0.8.5's engine
+          # and this one, through the app's own genre path here: every master's PCM must match.
+          git fetch -q origin checkpoint/v0.8.5-before-genre-blend
+          git worktree add /tmp/v085 FETCH_HEAD
+          mkdir -p /tmp/v085host
+          javac -nowarn -encoding UTF-8 -d /tmp/v085host $(find /tmp/v085/app/src/main/java/com/dennis/masterroom/engine /tmp/v085/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java tools/check/com/dennis/masterroom/engine/GenreIntegrity.java
+          java -Xmx3g -cp /tmp/v085host com.dennis.masterroom.engine.GenreIntegrity genres-085.txt &
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreIntegrity genres-now.txt &
+          wait
+          test "$(wc -l < genres-now.txt)" = 54
+          diff genres-085.txt genres-now.txt && echo "ALL GENRES PCM-IDENTICAL TO v0.8.5"
+      - name: Windows app checks on Linux (DesktopCheck, shared engine)
+        run: |
+          mkdir -p build/desktop/classes build/desktop/check
+          javac -nowarn -encoding UTF-8 -d build/desktop/classes $(find app/src/main/java/com/dennis/masterroom/engine app/src/main/java/de desktop/src -name '*.java')
+          javac -nowarn -encoding UTF-8 -cp build/desktop/classes -d build/desktop/check $(find desktop/check -name '*.java')
+          java -Xmx3g -Djava.awt.headless=true -Dmasterroom.ffmpeg=$(which ffmpeg) -cp build/desktop/classes:build/desktop/check DesktopCheck 40 check-song.wav check-stems.zip | tee desktop-check.txt
+          grep -q DESKTOP_CHECK_PASS desktop-check.txt
+      - name: Sound unchanged against main
+        run: |
+          # The same harness masters the same material with main's engine and this one, in this job,
+          # and every master, delivered file, MP3 and resampler output must hash the same.
+          git worktree add /tmp/main origin/main
+          mkdir -p /tmp/mainhost
+          javac -nowarn -encoding UTF-8 -d /tmp/mainhost $(find /tmp/main/app/src/main/java/com/dennis/masterroom/engine /tmp/main/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java
+          java -Xmx3g -cp /tmp/mainhost com.dennis.masterroom.engine.AudioIntegrity main.txt quick
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.AudioIntegrity branch.txt quick
+          cat branch.txt
+          diff main.txt branch.txt && echo "SOUND IDENTICAL TO MAIN"
       - name: Fetch fonts
         run: bash tools/fetch_fonts.sh
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+      - name: Build APK and lint
+        run: ./gradlew --no-daemon assembleDebug lintDebug
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: MasterRoom-trial-APK

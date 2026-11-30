@@ -5,13 +5,14 @@ plugins {
 android {
     namespace 'com.dennis.masterroom'
     compileSdk 34
+    buildToolsVersion '34.0.0'
 
     defaultConfig {
         applicationId 'com.dennis.masterroom.trial'
         minSdk 29
         targetSdk 34
-        versionCode 17
-        versionName '0.8.1-trial'
+        versionCode 25
+        versionName '0.8.8-render-notes-trial'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -29,6 +30,14 @@ android {
         debug {
             signingConfig signingConfigs.trial
         }
+    }
+
+    lint {
+        // Errors fail the build; the full report is kept as a CI artifact.
+        abortOnError true
+        checkReleaseBuilds false
+        htmlReport true
+        xmlReport true
     }
 
     compileOptions {

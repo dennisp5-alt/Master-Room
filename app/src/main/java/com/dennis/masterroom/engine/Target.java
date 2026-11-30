@@ -113,6 +113,14 @@ public final class Target {
 
     /** @param commercial the surveyed curves at three-quarters of their published size, and firmer moves on any genre */
     public static Target builtIn(Style style, boolean commercial) {
+        return new Target(style.label + (commercial ? " (starting curve, Commercial)" : " (starting curve)"), curve(style, commercial), null, false, commercial);
+    }
+
+    /** Whether Commercial uses a research-backed, larger curve for this genre. */
+    public static boolean researchBacked(Style style) { return style.surveyed(); }
+
+    /** A genre's starting curve on the 31 bands, exactly as builtIn uses it (shared so a blend of one is identical). */
+    static double[] curve(Style style, boolean commercial) {
         double size = commercial && style.surveyed() ? 1.5 : 1;
         double[] t = new double[31];
         for (int i = 0; i < 31; i++) {
@@ -124,8 +132,24 @@ public final class Target {
                     + Eq.bell(f, 3200, 0.8, style.presence) + Eq.highShelf(f, 9000, style.air));
             t[i] = y;
         }
-        return new Target(style.label + (commercial ? " (starting curve, Commercial)" : " (starting curve)"), t, null, false, commercial);
+        return t;
     }
+
+    /** A blended starting curve (GenreBlend): same kind, strength and reach as one genre's. */
+    static Target blended(String name, double[] curve, boolean commercial, GenreBlend blend) {
+        Target t = new Target(name, curve, null, false, commercial);
+        t.blend = blend;
+        return t;
+    }
+
+    /** Set on a blend of genres: lets it check its low end against the song before the EQ is decided. */
+    GenreBlend blend;
+
+    /**
+     * The target to use for this song. Every target is used as it is, except a genre blend, whose
+     * low end is checked against what the song really has (GenreBlend.lowEnd).
+     */
+    Target forSong(Listen song) { return blend == null ? this : blend.forSong(this, song); }
 
     /** Average of songs the user trusts. Each is aligned by its own 150 Hz-3 kHz level. */
     public static Target fromReferences(String name, List<Listen> references) { return fromReferences(name, references, false); }
