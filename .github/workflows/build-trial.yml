@@ -3,7 +3,7 @@ name: Master Room trial APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output']
   pull_request:
     branches: [main]
 
@@ -88,6 +88,23 @@ jobs:
           javac -nowarn -encoding UTF-8 -cp build/desktop/classes -d build/desktop/check $(find desktop/check -name '*.java')
           java -Xmx3g -Djava.awt.headless=true -Dmasterroom.ffmpeg=$(which ffmpeg) -cp build/desktop/classes:build/desktop/check DesktopCheck 40 check-song.wav check-stems.zip | tee desktop-check.txt
           grep -q DESKTOP_CHECK_PASS desktop-check.txt
+      - name: v0.9 checks (Preserve, already-mastered protection, codec status, export reopening, translation, forensics, report)
+        run: |
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.V09Checks | tee v09.txt
+          grep -q "ALL V0.9 CHECKS PASSED" v09.txt
+          sudo apt-get install -y -qq flac >/dev/null 2>&1 || true
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.V09Export v09-export
+          python3 tools/verify_export.py v09-export | tee -a v09.txt
+      - name: Clean, Warm and Punch PCM-identical to v0.8.8
+        run: |
+          # v0.8.8 = the last commit of fix/master-room-complete-stability before v0.9 (4108c9d).
+          git fetch -q --depth=50 origin 4108c9d8d8eb5994c939a1ecee3a70f038526578 || git fetch -q --depth=50 origin fix/master-room-complete-stability
+          git worktree add /tmp/v088 4108c9d
+          mkdir -p /tmp/v088host
+          javac -nowarn -encoding UTF-8 -d /tmp/v088host $(find /tmp/v088/app/src/main/java/com/dennis/masterroom/engine /tmp/v088/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java
+          java -Xmx3g -cp /tmp/v088host com.dennis.masterroom.engine.AudioIntegrity v088.txt quick
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.AudioIntegrity v09.txt quick
+          diff v088.txt v09.txt && echo "CLEAN, WARM AND PUNCH IDENTICAL TO v0.8.8"
       - name: Sound unchanged against main
         run: |
           # The same harness masters the same material with main's engine and this one, in this job,

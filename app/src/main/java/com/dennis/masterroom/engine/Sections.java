@@ -25,6 +25,9 @@ final class Sections {
 
     private Sections() {}
 
+    /** v0.9: no section moves (already-mastered protection). */
+    static Plan none() { return new Plan(); }
+
     static Plan find(Audio a) {
         Plan plan = new Plan();
         Loudness.Result loud = Loudness.measure(a);

@@ -26,6 +26,12 @@ public final class Streaming {
     public static final class Report {
         public final List<Line> lines = new ArrayList<>();
         public double worstPeakDb = Double.NEGATIVE_INFINITY;
+        /** v0.9: what was covered ("loudest 12 s" or "full track m:ss"), how many codecs were tried, and every failure in words. */
+        public String coverage = "loudest 12 s";
+        public int attempted;
+        public final List<String> failures = new ArrayList<>();
+        /** COMPLETE: every codec tried came back. INCOMPLETE: some did not. FAILED: none did. Never treated as a pass when not COMPLETE. */
+        public String status() { return attempted == 0 ? "NOT RUN" : failures.isEmpty() && lines.size() == attempted ? "COMPLETE" : lines.isEmpty() ? "FAILED" : "INCOMPLETE"; }
         public boolean safe() { return worstPeakDb <= 0; }
         public String verdict() {
             if (lines.isEmpty()) return "Could not be run on this phone";
@@ -62,18 +68,36 @@ public final class Streaming {
 
     private Streaming() {}
 
-    public static Report check(Audio master) {
+    public static Report check(Audio master) { return run(master, false); }
+
+    /**
+     * v0.9: the same encode, decode and measure over the whole selected master, not 12 seconds. Run for the
+     * final master only. A codec that fails or runs out of memory is reported as such, never as safe.
+     */
+    public static Report checkFull(Audio master) { return run(master, true); }
+
+    private static Report run(Audio master, boolean full) {
         Report out = new Report();
+        if (full) out.coverage = "full track " + Distortion.clock(master.seconds());
         try {
-            Audio piece = Resample.to(loudest(master), 44100);
+            Audio piece = Resample.to(full ? master : loudest(master), 44100);
             double lufs = Loudness.measure(piece).integrated;
             File wav = File.createTempFile("mr-streaming-", ".wav", Engineer.workDir()), mp3 = File.createTempFile("mr-streaming-", ".mp3", Engineer.workDir());
             try {
                 Wav.write(wav, piece, 16);
                 for (int kbps : new int[]{320, 128}) {
                     Engineer.checkStop();
-                    Release.encode(wav, mp3, new Release.Info(), kbps);
-                    add(out, "MP3 " + kbps, Release.decode(mp3), lufs);
+                    out.attempted++;
+                    try {
+                        Release.encode(wav, mp3, new Release.Info(), kbps);
+                        Audio back = Release.decode(mp3);
+                        if (full && Math.abs(back.frames() - piece.frames()) > 44100 / 2)
+                            out.failures.add(String.format(Locale.US, "MP3 %d: decoded %.1f s of %.1f s", kbps, back.seconds(), piece.seconds()));
+                        add(out, "MP3 " + kbps, back, lufs);
+                    } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                        if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
+                        out.failures.add("MP3 " + kbps + ": " + why(e));
+                    }
                 }
             } finally {
                 wav.delete();
@@ -82,13 +106,22 @@ public final class Streaming {
             Codec phone = phoneCodec;
             if (phone != null) {
                 Engineer.checkStop();
-                add(out, phone.name(), phone.roundTrip(piece), lufs);
+                out.attempted++;
+                try {
+                    add(out, phone.name(), phone.roundTrip(piece), lufs);
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
+                    out.failures.add(phone.name() + ": " + why(e));
+                }
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
             if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
+            out.failures.add("could not prepare the audio: " + why(e));
         }
         return out;
     }
+
+    private static String why(Throwable e) { return e instanceof OutOfMemoryError ? "not enough memory" : String.valueOf(e.getMessage()); }
 
     private static void add(Report out, String name, Audio decoded, double lufs) {
         double peak = Oversample.truePeakDb(decoded);

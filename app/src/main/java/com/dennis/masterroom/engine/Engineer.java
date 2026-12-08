@@ -28,10 +28,35 @@ public final class Engineer {
     public static final class Recipe {
         public final String label, about;
         final double compressDb, valve, iron, tape, attackMs, rides, maxClipDb, clipPortion;
+        /** v0.9 Preserve take: minimal intervention (no bus compression, rides, colour, clipper or density). */
+        public final boolean preserve;
+        /** v0.9: this take was lightened because the source was already mastered. */
+        public final boolean protectedTake;
         Recipe(String label, String about, double compressDb, double valve, double iron, double tape, double attackMs, double rides, double maxClipDb, double clipPortion) {
+            this(label, about, compressDb, valve, iron, tape, attackMs, rides, maxClipDb, clipPortion, false, false);
+        }
+        Recipe(String label, String about, double compressDb, double valve, double iron, double tape, double attackMs, double rides, double maxClipDb, double clipPortion,
+               boolean preserve, boolean protectedTake) {
             this.label = label; this.about = about; this.compressDb = compressDb; this.valve = valve; this.iron = iron; this.tape = tape;
             this.attackMs = attackMs; this.rides = rides; this.maxClipDb = maxClipDb; this.clipPortion = clipPortion;
+            this.preserve = preserve; this.protectedTake = protectedTake;
         }
+        /** The settings, for the provenance record. */
+        public String settings() {
+            return String.format(Locale.US, "compress %.2f dB, valve %.2f, transformer %.2f, tape %.2f, attack %.0f ms, rides %.2f, clip up to %.2f dB (portion %.2f)%s%s",
+                    compressDb, valve, iron, tape, attackMs, rides, maxClipDb, clipPortion, preserve ? ", preserve" : "", protectedTake ? ", already-mastered protection" : "");
+        }
+    }
+
+    /**
+     * v0.9 optional Preserve take. Transparency first: the shared EQ and repairs, then only the level the
+     * true-peak limiter needs, never more than a light average limit; it stops short of the target rather
+     * than squash, and only turns down a song that is already louder than the target. Not one of the
+     * default takes, so Clean, Warm and Punch are unchanged.
+     */
+    public static Recipe preserve() {
+        return new Recipe("Preserve", "Minimal intervention: original dynamics kept, no compression, colour, clipping or density",
+                0, 0, 0, 0, 30, 0, 0, 0, true, false);
     }
 
     /** A take made from the settings you keep choosing, in proportion to how often. */
@@ -73,6 +98,11 @@ public final class Engineer {
         public boolean fromStems;
         /** What was done to the stems, for the session sheet. */
         public final List<String> stemNotes = new ArrayList<>();
+        /**
+         * v0.9: when the source is already mastered (see {@link Mastered}), use a lighter hand. Off by default,
+         * so a session without it is identical to v0.8.8.
+         */
+        public boolean protectMastered;
     }
 
     public static final class Session {
@@ -81,6 +111,9 @@ public final class Engineer {
         /** What the hiss, whine and hum check found, in plain words. */
         public String noise = "";
         public Target target;
+        /** v0.9: the already-mastered check, always measured; protect says whether it changed anything. */
+        public Mastered.Finding mastered;
+        public boolean protect;
         Eq.Moves moves;
         public final List<String> notes = new ArrayList<>();
         private File prepared;
@@ -206,12 +239,16 @@ public final class Engineer {
         // A genre blend checks its low end against this song; every other target is used unchanged.
         target = target.forSong(s.before);
         s.target = target;
-        Eq.Moves m = Eq.decide(s.before, target, target.strength());
+        // v0.9: measured every time (it only reads the file); it changes the processing only when switched on.
+        s.mastered = Mastered.find(s.before, Distortion.flatPeaks(in));
+        s.protect = options.protectMastered && s.mastered.mastered;
+        Eq.Moves m = Eq.decide(s.before, target, s.protect ? target.strength() * Mastered.EQ_STRENGTH : target.strength());
         s.moves = m;
         s.notes.add("Tone target: " + target.name);
         if (target.blend != null) s.notes.addAll(target.blend.notes());
         List<String> moves = m.describe();
         s.notes.add(moves.isEmpty() ? "Tone already close to target: no EQ" : "EQ: " + String.join(", ", moves));
+        if (s.protect) { s.notes.add(s.mastered.describe()); s.notes.add(Mastered.plan()); }
         if (s.before.cutoffHz < 19000) s.notes.add(String.format(Locale.US, "Source stops near %.1f kHz, so nothing above that was boosted", s.before.cutoffHz / 1000));
 
         p.at("Checking for clicks and damage", 4);
@@ -231,15 +268,17 @@ public final class Engineer {
         Audio clean = fixed.audio;
         p.at("Cleaning up: listening for hiss and whine", 5);
         Noise.Finding noise = Noise.find(clean);
-        if (noise.found() && options.cleanUp) {
+        if (noise.found() && options.cleanUp && !s.protect) {
             Noise.apply(clean, noise);
             s.noise = noise.describe() + String.format(Locale.US, ". Eased by up to %.0f dB in quiet moments", noise.most);
         } else {
-            s.noise = noise.describe() + (noise.found() ? ". Left in, because Clean-up is off" : "");
+            s.noise = noise.describe() + (noise.found() ? (s.protect ? ". Left in: already-mastered protection" : ". Left in, because Clean-up is off") : "");
         }
         s.notes.add(s.noise);
         if (options.fromStems) {
             s.notes.addAll(options.stemNotes);
+        } else if (s.protect) {
+            s.notes.add("Resonance control and top-end clean-up: left out (already-mastered protection)");
         } else if (options.cleanUp) {
             p.at("Cleaning up resonances and swirl", 5);
             CleanUp.Outcome c = new CleanUp.Outcome();
@@ -250,14 +289,14 @@ public final class Engineer {
             s.notes.add("Resonance control and top-end clean-up: off");
         }
         p.at("Finding the verses and choruses", 7);
-        Sections.Plan plan = Sections.find(clean);
+        Sections.Plan plan = s.protect ? Sections.none() : Sections.find(clean);
         if (plan.active()) s.notes.add(String.format(Locale.US, "Sections: %d found, big ones %.0f%% of the song. Quieter: %s. Bigger: %s. Vocal lift in big sections %+.1f dB",
                 plan.sections, plan.bigPercent, moves(plan.quiet), moves(plan.loud), plan.vocalDb));
         else s.notes.add("Sections: no clear difference to work with");
         double[] wanted = intended(m);
         p.at("Linear-phase EQ, mid and side", 8);
         final double lowCut = askedLufs <= -13.5 ? 0.8 : askedLufs <= -11.5 ? 1.5 : 2.5;
-        Audio out = shape(clean, m, plan, lowCut, options.fromStems, s.notes, p);
+        Audio out = shape(clean, m, plan, lowCut, options.fromStems || s.protect, s.notes, p);
         Listen check = Listen.tone(out);
         for (int pass = 0; pass < 1; pass++) {
             double[] miss = Eq.missing(wanted, s.before.midDb, check.midDb, s.before.cutoffHz);
@@ -265,7 +304,7 @@ public final class Engineer {
             m.add(miss[0], miss[1], miss[2], miss[3], limit);
             p.at("Linear-phase EQ, checking the result", 11);
             out = null;
-            out = shape(clean, m, plan, lowCut, options.fromStems, null, p);
+            out = shape(clean, m, plan, lowCut, options.fromStems || s.protect, null, p);
             check = Listen.tone(out);
         }
         s.notes.add("Applied after checking the result: " + String.join(", ", m.describe()));
@@ -324,7 +363,9 @@ public final class Engineer {
         return master(s, take.recipe(), askedLufs, p);
     }
 
-    public static Result master(Session s, final Recipe take, double askedLufs, Progress p) {
+    public static Result master(Session s, Recipe asked, double askedLufs, Progress p) {
+        final Recipe take = s.protect && !asked.preserve ? Mastered.protect(asked) : asked;
+        final boolean light = take.preserve || take.protectedTake;
         long t0 = System.nanoTime();
         Result r = new Result();
         r.take = take; r.askedLufs = askedLufs;
@@ -336,24 +377,28 @@ public final class Engineer {
         Loudness.Result shape = Loudness.measure(a);
         // Only a song that really swings needs evening out; most need their shape kept.
         double even = take.rides * Math.max(0, Math.min(1, (shape.lra - 8) / 4));
-        Rides.Outcome rides = Rides.apply(a, shape, even);
-        r.rideUpDb = rides.upDb; r.rideDownDb = rides.downDb;
+        if (!light) {
+            Rides.Outcome rides = Rides.apply(a, shape, even);
+            r.rideUpDb = rides.upDb; r.rideDownDb = rides.downDb;
+        }
 
         // The level budget: what the clipper and limiter should not be asked to carry
         // goes to the compressor, as an engineer would lean on the bus compressor harder.
         double needed = askedLufs - Loudness.measure(a).integrated + robustPeak(a) - r.ceilingDb;
         double spare = needed - take.maxClipDb - 3.0;
-        double compress = Math.min(2.5, take.compressDb + Math.max(0, spare) * 0.4);
+        double compress = light ? take.compressDb : Math.min(2.5, take.compressDb + Math.max(0, spare) * 0.4);
         // Records that hit harder than this will end up get a lighter hand, denser ones a firmer one.
         double aim = s.target.punchDb - (Listen.punch(a) - 1.0);
-        if (!Double.isNaN(aim)) {
+        if (!Double.isNaN(aim) && !light) {
             compress = Math.max(0, Math.min(2.5, compress * Math.max(0.5, Math.min(1.5, 1 - aim * 0.25))));
             r.notes.add(String.format(Locale.US, "Punch: bus compressor set to %.1f dB to suit your records", compress));
         }
         double cap = 2.0 + compress;
         p.at(take.label + ": bus compressor", 28);
-        VariMu.Outcome vm = VariMu.apply(a, compress, cap, take.attackMs, 180, 1400);
-        r.compressMeanDb = vm.meanDb; r.compressMaxDb = vm.maxDb;
+        if (!take.preserve) {
+            VariMu.Outcome vm = VariMu.apply(a, compress, cap, take.attackMs, 180, 1400);
+            r.compressMeanDb = vm.meanDb; r.compressMaxDb = vm.maxDb;
+        }
         r.stages.add(new Point("Rides and bus compressor", a));
 
         if (take.valve > 0 || take.iron > 0 || take.tape > 0) {
@@ -366,7 +411,7 @@ public final class Engineer {
 
         // The check below still compares against the audio from before this stage.
         Audio beforeDensity = a;
-        double density = densityFor(askedLufs);
+        double density = light ? 0 : densityFor(askedLufs);
         if (density > 0) {
             p.at(take.label + ": adding density", 52);
             a = Density.apply(a, density);
@@ -381,13 +426,15 @@ public final class Engineer {
         Loudness.Result preLoud = Loudness.measure(pre);
         Level level = search(pre, preLoud, askedLufs, r.ceilingDb, robust, take);
         double gain = level.gain;
+        // v0.9: a light take never turns an already louder song up to meet the target, and never pushes past it.
+        if (light && preLoud.integrated > askedLufs) { gain = Math.min(gain, askedLufs - preLoud.integrated); level.most = Math.min(level.most, gain); }
         // The compressor, colour and clipper can all take low end away. Check, then put back.
         p.at(take.label + ": checking the low end", 66);
         Listen quick = Listen.tone(render(pre, preLoud, gain, robust, r.ceilingDb, take, false).audio);
         double[] noChange = new double[31];
         double[] miss = Eq.missing(noChange, s.preparedTone.midDb, quick.midDb, s.before.cutoffHz);
         double lowFix = Math.max(-1.2, Math.min(1.2, miss[0])), midFix = Math.max(-1.0, Math.min(1.0, miss[1]));
-        if (Math.abs(lowFix) >= 0.3 || Math.abs(midFix) >= 0.3) {
+        if (!take.preserve && (Math.abs(lowFix) >= 0.3 || Math.abs(midFix) >= 0.3)) {
             Eq.Moves fix = new Eq.Moves();
             fix.lowDb = lowFix; fix.lowMidDb = midFix;
             FirFilter.Curve curve = hz -> Math.pow(10, fix.midDb(hz) / 20);
@@ -399,6 +446,7 @@ public final class Engineer {
             robust = robustPeak(pre);
             level = search(pre, preLoud, askedLufs, r.ceilingDb, robust, take);
             gain = level.gain;
+            if (light && preLoud.integrated > askedLufs) { gain = Math.min(gain, askedLufs - preLoud.integrated); level.most = Math.min(level.most, gain); }
         }
         double usedCeiling = r.ceilingDb - 0.05;
         Rendered best = null;
@@ -432,6 +480,8 @@ public final class Engineer {
         r.stages.add(new Point("Clipper and limiter", master));
         p.at(take.label + ": checking the master", 96);
         r.after = Listen.to(master);
+        if (take.preserve) r.notes.add("Preserve: no rides, bus compression, colour, clipping or density; level from the true-peak limiter only");
+        else if (take.protectedTake) r.notes.add("Already-mastered protection: " + take.settings());
         r.notes.add(String.format(Locale.US, "Rides: up %.1f, down %.1f dB. Bus compressor: %.1f dB average, %.1f dB most", r.rideUpDb, r.rideDownDb, r.compressMeanDb, r.compressMaxDb));
         r.notes.add(String.format(Locale.US, "Clipper: %.1f dB on %.2f%% of the song. Limiter: %.2f dB average, %.1f dB most, over 1 dB %.1f%%, over 3 dB %.1f%%",
                 r.clipMaxDb, r.clippedPercent, r.limiterMeanDb, r.limiterMaxDb, r.over1Percent, r.over3Percent));
@@ -583,7 +633,7 @@ public final class Engineer {
         double gain = asked - preLoud.integrated, last = 0, lastGot = 0, safe = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < 9; i++) {
             Rendered now = render(pre, preLoud, gain, robust, ceiling, take, false);
-            if (now.stats.limiterMeanDb() > MOST_LIMITING_DB) {
+            if (now.stats.limiterMeanDb() > (take.preserve || take.protectedTake ? Mastered.MOST_LIMITING_DB : MOST_LIMITING_DB)) {
                 out.most = Math.min(out.most, gain);
                 gain = safe > Double.NEGATIVE_INFINITY ? (safe + out.most) / 2 : gain - 1.5;
                 if (out.most - safe < 0.15) { gain = safe; break; }
