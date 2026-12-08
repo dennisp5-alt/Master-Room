@@ -43,6 +43,7 @@ import com.dennis.masterroom.engine.SourceInfo;
 import com.dennis.masterroom.engine.Spotify;
 import com.dennis.masterroom.engine.Distortion;
 import com.dennis.masterroom.engine.Engineer;
+import com.dennis.masterroom.engine.Mastered;
 import com.dennis.masterroom.engine.Listen;
 import com.dennis.masterroom.engine.Preview;
 import com.dennis.masterroom.engine.Release;
@@ -86,6 +87,9 @@ public final class MainActivity extends Activity {
         boolean saved, earlier;
         Distortion.Report report;
         String verdict = "", streaming = "", notes = "";
+        /** v0.9, this run only (not saved with the session): for the release report. NaN when restored. */
+        double asked = Double.NaN, ceiling = -1;
+        Streaming.Report quick;
         /** Highest sample (dBFS), which Spotify's Loud limiter works on; NaN for takes restored from older sessions. */
         double peak = Double.NaN;
         Item(String name, Listen l, float[] bars, File[] files) {
@@ -171,6 +175,8 @@ public final class MainActivity extends Activity {
     /** Something about the restored session worth saying once, over whichever screen opens. */
     private static String restoreNote;
     private static boolean commercial, cleanUpOn = true;
+    /** v0.9 options, both off by default: an extra minimal-intervention take, and a lighter hand on already-mastered sources. */
+    private static boolean preserveOn, protectOn;
     /** The settings behind the newest takes, and the song they came from. */
     private static String roundLabel = "", masteredSong;
     private static double refPunch = Double.NaN, refWidth = Double.NaN, refLow = Double.NaN;
@@ -211,6 +217,8 @@ public final class MainActivity extends Activity {
         if (blend != null) style = blend.primary();
         commercial = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("commercial", false);
         cleanUpOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("cleanUp", true);
+        preserveOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("preserveTake", false);
+        protectOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("protectMastered", false);
         SharedPreferences choices = getSharedPreferences("choices", MODE_PRIVATE);
         exportFormat = ExportFormat.restore(choices.getString("exportFormat", null),
                 choices.getBoolean("flac", false));
@@ -828,8 +836,15 @@ public final class MainActivity extends Activity {
         tone.addView(parts.segment("Commercial", commercial, Look.strong, v -> setChoice("commercial", true)));
         clean.addView(parts.segment("Clean-up on", cleanUpOn, Look.strong, v -> setChoice("cleanUp", true)));
         clean.addView(parts.segment("Clean-up off", !cleanUpOn, Look.strong, v -> setChoice("cleanUp", false)));
+        LinearLayout keep = parts.row(), protect = parts.row();
+        keep.addView(parts.segment("Preserve take off", !preserveOn, Look.strong, v -> setChoice("preserveTake", false)));
+        keep.addView(parts.segment("Preserve take on", preserveOn, Look.strong, v -> setChoice("preserveTake", true)));
+        protect.addView(parts.segment("Mastered: as usual", !protectOn, Look.strong, v -> setChoice("protectMastered", false)));
+        protect.addView(parts.segment("Mastered: protect", protectOn, Look.strong, v -> setChoice("protectMastered", true)));
         strengthRow.addView(tone, Parts.line(Look.dp(48), 0));
         strengthRow.addView(clean, Parts.line(Look.dp(48), 6));
+        strengthRow.addView(keep, Parts.line(Look.dp(48), 6));
+        strengthRow.addView(protect, Parts.line(Look.dp(48), 6));
     }
 
     private LinearLayout flacRow;
@@ -856,7 +871,10 @@ public final class MainActivity extends Activity {
     }
 
     private void setChoice(String key, boolean on) {
-        if (key.equals("commercial")) commercial = on; else cleanUpOn = on;
+        if (key.equals("commercial")) commercial = on;
+        else if (key.equals("preserveTake")) preserveOn = on;
+        else if (key.equals("protectMastered")) protectOn = on;
+        else cleanUpOn = on;
         getSharedPreferences("choices", MODE_PRIVATE).edit().putBoolean(key, on).apply();
         drawStrength();
     }
@@ -2297,6 +2315,7 @@ public final class MainActivity extends Activity {
         final List<String> log = tasteLog();
         final Engineer.Options options = new Engineer.Options();
         options.cleanUp = cleanUpOn;
+        options.protectMastered = protectOn;
         options.fromStems = stems != null;
         final boolean same = song.equals(masteredSong) && sessionDir != null && new File(sessionDir, "source.wav").exists();
         final String settings = settingsLabel();
@@ -2343,6 +2362,7 @@ public final class MainActivity extends Activity {
                 for (Engineer.Take take : Engineer.Take.values()) recipes.add(take.recipe());
                 Engineer.Recipe mine = Taste.yours(log, styleName);
                 if (mine != null) recipes.add(mine);
+                if (preserveOn) recipes.add(Engineer.preserve());
                 final int[] takeIndex = {-1};
                 final int takeCount = recipes.size();
                 final long[] lastNote = {0};
@@ -2409,10 +2429,13 @@ public final class MainActivity extends Activity {
                     done.report = r.distortion;
                     done.verdict = r.verdict;
                     done.streaming = Streaming.describe(r.streaming, r.after.truePeakDb);
+                    done.asked = asked; done.ceiling = r.ceilingDb; done.quick = r.streaming;
                     made.add(done);
                 }
                 session.release();
                 final String text = Engineer.sheet(session, results) + albumCheck(results)
+                        + (session.mastered == null ? "" : "\n\nALREADY-MASTERED CHECK\n" + session.mastered.describe()
+                            + (session.protect ? "\n" + Mastered.plan() : protectOn ? "\nProtection is on but was not needed for this song" : "\nProtection is off (Settings: Mastered: protect)"))
                         + "\n\nGENRE\n" + genres.report(commercialNow, genresOverridden)
                         + Reports.source(info, before, sourceProfile, stems != null) + takeReports
                         + finishedLine(System.nanoTime() - t0);
@@ -2581,8 +2604,12 @@ public final class MainActivity extends Activity {
                 if (selectedFormat.flac)
                     RenderService.update(app, "Saving " + chosen.name + ": FLAC", -1);
                 Exporter export = new Exporter(app.getContentResolver());
+                ReleaseCheck.Context check = new ReleaseCheck.Context();
+                check.asked = chosen.asked; check.ceiling = chosen.ceiling; check.verdict = chosen.verdict; check.quick = chosen.quick;
+                check.provenance.add("Take saved: " + chosen.name + (chosen.earlier ? " (from an earlier round)" : ""));
+                RenderService.update(app, "Saving " + chosen.name + ": verifying the release", -1);
                 ExportPackage.publish(export, chosen.files[0], sessionDir, base,
-                        info, report, selectedFormat);
+                        info, report, selectedFormat, check);
                 addToAlbum(chosen);
                 // The files are out. Now the session notes the take as saved, on storage, before saying so.
                 RoundStore.Round now = onMain(() -> { chosen.saved = true; return snapshotRound(); });

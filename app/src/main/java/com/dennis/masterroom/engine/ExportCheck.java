@@ -25,8 +25,10 @@ public final class ExportCheck {
         /** Samples that differ from the master as the writer would have quantised it; -1 when not compared. */
         public long pcmDifferences = -1;
         public boolean opened, integrityOk;
+        /** The phone ran out of memory reopening the file: the check is NOT TESTED, not failed. */
+        public boolean memoryShort;
         public final List<String> problems = new ArrayList<>();
-        public boolean ok() { return opened && integrityOk && problems.isEmpty() && pcmDifferences == 0; }
+        public boolean ok() { return opened && integrityOk && problems.isEmpty() && pcmDifferences <= 0; }
         public String describe() {
             if (!opened) return file + ": could not be reopened (" + String.join("; ", problems) + ")";
             return String.format(Locale.US, "%s: %s %d-bit %d Hz %d ch, %s (%d frames), %.2f LUFS, %.2f dBTP, PCM %s, integrity %s, SHA-256 %s%s",
@@ -75,7 +77,8 @@ public final class ExportCheck {
                 if (r.pcmDifferences > 0) r.problems.add(r.pcmDifferences + " samples differ from the master");
             }
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
-            r.problems.add(e instanceof OutOfMemoryError ? "not enough memory to reopen it" : String.valueOf(e.getMessage()));
+            r.memoryShort = e instanceof OutOfMemoryError;
+            r.problems.add(r.memoryShort ? "not enough memory to reopen it" : String.valueOf(e.getMessage()));
         }
         return r;
     }

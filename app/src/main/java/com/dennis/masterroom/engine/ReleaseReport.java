@@ -51,22 +51,11 @@ public final class ReleaseReport {
         ReleaseReport rep = new ReleaseReport();
         // Exported files, reopened.
         if (exports == null || exports.isEmpty()) rep.add("Exported files", Status.NOT_TESTED, "no exported file was reopened");
-        else for (ExportCheck.Result e : exports) rep.add("Exported file " + e.file, e.ok() ? Status.PASS : Status.FAIL, e.describe());
+        else for (ExportCheck.Result e : exports) rep.add("Exported file " + e.file, e.memoryShort ? Status.NOT_TESTED : e.ok() ? Status.PASS : Status.FAIL, e.describe());
         // Loudness and true peak, from the reopened file where there is one.
         ExportCheck.Result first = exports == null ? null : exports.stream().filter(e -> e.opened).findFirst().orElse(null);
         if (r == null) rep.add("Loudness target", Status.NOT_TESTED, "no master");
-        else {
-            double lufs = first != null ? first.lufs : r.after.loudness.integrated, tp = first != null ? first.truePeakDb : r.after.truePeakDb;
-            String from = first != null ? "measured from " + first.file : "measured from the master in memory (no file reopened)";
-            double miss = lufs - r.askedLufs;
-            rep.add("Loudness target", Math.abs(miss) <= 0.5 ? Status.PASS : miss < 0 ? Status.WARNING : Status.FAIL,
-                    String.format(Locale.US, "%.2f LUFS for %.1f asked (%s)%s", lufs, r.askedLufs, from, miss < -0.5 ? "; stopped short to stay clean" : ""));
-            rep.add("True peak ceiling", tp <= r.ceilingDb + 0.01 ? Status.PASS : Status.FAIL, String.format(Locale.US, "%.2f dBTP against a %.1f dBTP ceiling (%s)", tp, r.ceilingDb, from));
-            String d = r.verdict == null || r.verdict.isEmpty() ? null : r.verdict;
-            rep.add("Distortion check", d == null ? Status.NOT_TESTED : d.contains("may be audible") ? Status.WARNING : Status.PASS, d == null ? "not run" : d);
-            Streaming.Report q = r.streaming;
-            rep.add("Codec check, loudest 12 s", codecStatus(q), codecDetail(q));
-        }
+        else rep.targetLines(r.askedLufs, r.ceilingDb, first, r.after.loudness.integrated, r.after.truePeakDb, r.verdict, r.streaming);
         rep.add("Codec check, full track", codecStatus(full), codecDetail(full));
         if (translation == null) rep.add("Playback translation", Status.NOT_TESTED, "not run");
         else {
@@ -90,6 +79,39 @@ public final class ReleaseReport {
         if (exports != null) for (ExportCheck.Result e : exports) rep.provenance.add("Delivered: " + e.file + " SHA-256 " + e.sha256);
         rep.provenance.add("Made with Master Room. Source and processing are recorded as they happened; no provenance or watermark is altered or removed.");
         return rep;
+    }
+
+    /** Loudness, true peak, distortion and 12-second codec lines. NaN asked or a null first file are reported honestly. */
+    void targetLines(double asked, double ceiling, ExportCheck.Result first, double memLufs, double memTp, String verdict, Streaming.Report quick) {
+        boolean fromFile = first != null && first.opened;
+        if (Double.isNaN(asked)) add("Loudness target", Status.NOT_TESTED, "the asked loudness is not known for this take (restored from an older session)");
+        else if (!fromFile && Double.isNaN(memLufs)) add("Loudness target", Status.NOT_TESTED, "no reopened file and no measured master");
+        else {
+            double lufs = fromFile ? first.lufs : memLufs, tp = fromFile ? first.truePeakDb : memTp;
+            String from = fromFile ? "measured from " + first.file : "measured from the master in memory (no file reopened)";
+            double miss = lufs - asked;
+            add("Loudness target", Math.abs(miss) <= 0.5 ? Status.PASS : miss < 0 ? Status.WARNING : Status.FAIL,
+                    String.format(Locale.US, "%.2f LUFS for %.1f asked (%s)%s", lufs, asked, from, miss < -0.5 ? "; stopped short to stay clean" : ""));
+            add("True peak ceiling", tp <= ceiling + 0.01 ? Status.PASS : Status.FAIL, String.format(Locale.US, "%.2f dBTP against a %.1f dBTP ceiling (%s)", tp, ceiling, from));
+        }
+        String d = verdict == null || verdict.isEmpty() ? null : verdict;
+        add("Distortion check", d == null ? Status.NOT_TESTED : d.contains("may be audible") ? Status.WARNING : Status.PASS, d == null ? "not available" : d);
+        add("Codec check, loudest 12 s", codecStatus(quick), codecDetail(quick));
+    }
+
+    /** For the phone's save: what is known about the chosen take, plus the files as written. */
+    public static ReleaseReport forFiles(double asked, double ceiling, String verdict, Streaming.Report quick, List<ExportCheck.Result> exports,
+                                         Streaming.Report full, Translation.Report translation, Forensics.Report forensics, List<String> provenance) {
+        ReleaseReport rep = build(null, null, exports, full, translation, forensics);
+        ExportCheck.Result first = exports == null ? null : exports.stream().filter(e -> e.opened).findFirst().orElse(null);
+        ReleaseReport out = new ReleaseReport();
+        for (Line l : rep.lines) {
+            if (l.check.equals("Loudness target")) out.targetLines(asked, ceiling, first, Double.NaN, Double.NaN, verdict, quick);
+            else out.lines.add(l);
+        }
+        if (provenance != null) out.provenance.addAll(provenance);
+        out.provenance.addAll(rep.provenance);
+        return out;
     }
 
     /** A source-file line for the provenance record: name, size, SHA-256 and the decoder's description. */

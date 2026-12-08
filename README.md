@@ -197,6 +197,21 @@ renders is noticeably faster.
   and the genre compatibility line says "bass roll-off N Hz apart" instead of "low lean".
 - Text only: the audio is bit-identical to 0.8.7.
 
+## Android v0.9 — Professional output (development branch, not yet validated)
+
+All new processing is optional. With it off, Clean, Warm and Punch are PCM-identical to v0.8.8 (CI masters the same material with both engines and diffs every hash).
+
+- **Already-mastered protection** (`Mastered`, Settings → *Mastered: protect*, off by default). Every session measures whether the source is already mastered: at least −12 LUFS, sample peak within 1.5 dB of full scale and a peak-to-loudness ratio of 10 dB or less, or 20+ flat-topped peaks. With protection on and a mastered source: clean-up, harshness, sibilance and section moves are left out, the EQ runs at half strength, rides are off, compression is 30 % (at most 0.8 dB), colour 50 %, clipper 40 %, no density, and a song already louder than the target is only turned down. The session report always shows the finding.
+- **Preserve take** (Settings → *Preserve take on*, off by default). An extra take: the shared repairs and EQ, then only the true-peak limiter; no rides, bus compression, colour, clipper or density; it stops short of the target rather than squash, and only turns down a louder song.
+- **Full-track codec check** (`Streaming.checkFull`) for the take you save, beside the 12-second check that still runs on every take. Each check reports COMPLETE, INCOMPLETE, FAILED or NOT RUN, with every failure named; nothing incomplete counts as safe.
+- **Export verification** (`ExportCheck`). The 24-bit WAV and the FLAC are reopened before publishing: PCM compared sample for sample with the master (the writer's own deterministic dither is replayed), integrated loudness, true peak, duration, sample rate, bit depth, RIFF sizes or FLAC CRCs and MD5, and a SHA-256 of each file. CI also measures the files with ffmpeg and `flac -t` (`tools/verify_export.py`).
+- **Playback translation** (`Translation`, non-destructive): mono loudness change, correlation and time out of phase, low end lost in mono below 120 Hz, a 180 Hz–10 kHz small-speaker band, left/right balance.
+- **Audio Forensics Inspector** (`Forensics`, engine only in this build): clipping, spectral cutoff, narrow resonances, noise floor, ultrasonic content, phase and DC, bits in use, and the tags the file declares. It states that it cannot show who or what made a recording and cannot confirm or rule out a watermark. It never edits audio or metadata.
+- **Release verification report** (`ReleaseReport`), added to the saved session report: PASS, WARNING, FAIL or NOT TESTED per check, and a provenance record (source measurements, every processing step, the take's settings, file hashes). Listening is always NOT TESTED: release quality is decided by level-matched and blind comparison, not by the numbers.
+- Delivery stays 24-bit WAV and FLAC at the master's own rate; MP3 and 16-bit remain internal codec tools only.
+
+Checks: `V09Checks` (synthetic), `V09Export` + `tools/verify_export.py` (ffmpeg), and the v0.8.8 PCM comparison in CI. Real-music validation (already-mastered Suno files, dynamic recordings, several genres and formats) and listening are still to do before this branch is merged.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`

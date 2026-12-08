@@ -23,6 +23,12 @@ final class ExportPackage {
 
     static void publish(Exporter export, File masterWav, File temporaryDir, String base,
                         Release.Info metadata, String report, ExportFormat format) throws IOException {
+        publish(export, masterWav, temporaryDir, base, metadata, report, format, null);
+    }
+
+    /** v0.9: with a context, the published files are reopened and verified and the release report is added to the session report. */
+    static void publish(Exporter export, File masterWav, File temporaryDir, String base,
+                        Release.Info metadata, String report, ExportFormat format, ReleaseCheck.Context check) throws IOException {
         if (format == null) throw new IOException("No delivery format selected");
         File temporaryFlac = null;
         try {
@@ -40,6 +46,7 @@ final class ExportPackage {
                 export.add(base + "_24bit.flac", "audio/flac",
                         out -> copy(verifiedFlac, out));
             }
+            if (check != null) report = report + "\n\n" + ReleaseCheck.run(masterWav, temporaryFlac, format, check);
             final byte[] reportBytes = report.getBytes(StandardCharsets.UTF_8);
             export.add(base + "_session.txt", "text/plain",
                     out -> out.write(reportBytes));
