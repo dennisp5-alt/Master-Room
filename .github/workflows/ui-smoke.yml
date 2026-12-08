@@ -3,7 +3,7 @@ name: UI smoke test
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output']
 
 concurrency:
   group: ui-smoke
@@ -76,14 +76,15 @@ jobs:
 
       # Only an APK that passed every emulator run above is offered as a direct download.
       - name: Publish tested trial download
-        if: success() && github.ref == 'refs/heads/fix/master-room-complete-stability'
+        if: success() && (github.ref == 'refs/heads/fix/master-room-complete-stability' || github.ref == 'refs/heads/feature/v0.9-professional-output')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(sed -n "s/.*versionName '\(.*\)'.*/\1/p" app/build.gradle)
           TAG="android-v$VERSION"
           cp app/build/outputs/apk/debug/app-debug.apk "MasterRoom-$VERSION.apk"
-          NOTES="Master Room for Android $VERSION (trial, test-signed). Stability repair build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, passed every emulator test run. Download the .apk on the phone and open it to install. Not merged into main."
+          if [ "$GITHUB_REF_NAME" = "feature/v0.9-professional-output" ]; then KIND="v0.9 professional output development build (Preserve take and already-mastered protection are off until switched on in Settings)"; else KIND="Stability repair build"; fi
+          NOTES="Master Room for Android $VERSION (trial, test-signed). $KIND from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}, passed every emulator test run. Download the .apk on the phone and open it to install. Not merged into main."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "MasterRoom-$VERSION.apk" --clobber
             gh release edit "$TAG" --notes "$NOTES" --prerelease --target "$GITHUB_SHA"
