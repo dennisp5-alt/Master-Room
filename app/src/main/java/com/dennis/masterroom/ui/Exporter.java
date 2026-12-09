@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 
 import java.io.FilterOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.ArrayList;
@@ -98,6 +99,20 @@ final class Exporter {
     }
 
     List<Uri> uris() { return new ArrayList<>(made); }
+
+    /** v0.9.1: copies a still-pending entry of this save back out, byte for byte, so the delivered file itself can be verified. */
+    File readBack(Uri uri, File dir, String suffix) throws IOException {
+        File out = File.createTempFile("masterroom-delivered-", suffix, dir);
+        try (java.io.InputStream in = resolver.openInputStream(uri); java.io.OutputStream o = new java.io.FileOutputStream(out)) {
+            if (in == null) throw new IOException("The saved file could not be opened again");
+            byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
+        } catch (IOException | RuntimeException e) {
+            out.delete();
+            throw e instanceof IOException ? (IOException) e : new IOException(e.getMessage(), e);
+        }
+        return out;
+    }
 
     private long sizeOf(Uri uri) {
         try (ParcelFileDescriptor fd = resolver.openFileDescriptor(uri, "r")) {

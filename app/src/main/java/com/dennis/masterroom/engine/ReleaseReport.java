@@ -25,6 +25,16 @@ public final class ReleaseReport {
 
     public void add(String check, Status status, String detail) { lines.add(new Line(check, status, detail)); }
 
+    /** Replaces a line's detail, keeping it NOT TESTED (e.g. a check switched off). */
+    public void note(String check, String detail) {
+        for (int i = 0; i < lines.size(); i++) if (lines.get(i).check.equals(check)) lines.set(i, new Line(check, Status.NOT_TESTED, detail));
+    }
+
+    public String firstFailure() {
+        for (Line l : lines) if (l.status == Status.FAIL) return l.check + ": " + l.detail;
+        return "";
+    }
+
     public Status overall() {
         Status worst = Status.PASS;
         for (Line l : lines) {
@@ -167,7 +177,9 @@ public final class ReleaseReport {
 
     static String codecDetail(Streaming.Report q) {
         if (q == null) return "not run";
+        if ("NOT RUN".equals(q.status())) return "NOT RUN, " + q.coverage + (q.notRunReason.isEmpty() ? "" : ": " + q.notRunReason);
         StringBuilder b = new StringBuilder(q.status() + ", " + q.coverage + ", " + q.lines.size() + " of " + q.attempted + " codecs");
+        for (String u : q.unavailable) b.append("; unavailable: ").append(u);
         for (Streaming.Line l : q.lines) b.append(String.format(Locale.US, "; %s %.2f dBTP (%+.2f LU)", l.name, l.truePeakDb, l.lufsChange));
         for (String f : q.failures) b.append("; failed: ").append(f);
         if (q.status().equals("COMPLETE") && q.worstPeakDb > 0) b.append("; over 0 dBTP after encoding");

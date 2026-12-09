@@ -212,6 +212,17 @@ All new processing is optional. With it off, Clean, Warm and Punch are PCM-ident
 
 Checks: `V09Checks` (synthetic), `V09Export` + `tools/verify_export.py` (ffmpeg), and the v0.8.8 PCM comparison in CI. Real-music validation (already-mastered Suno files, dynamic recordings, several genres and formats) and listening are still to do before this branch is merged.
 
+### v0.9.1 — review corrections and real-world findings (same branch)
+
+- **Preserve, gain first.** With *Preserve take on*, the untouched source is kept for it. Its first candidate is one gain (plus a DC fix only if there is an offset): taken when it reaches the target under the ceiling with a 0.1 dB margin, or falls short by at most 1 LU (slightly quieter is preferred to limiting). Only otherwise does it use the true-peak limiter (about 1 dB average at most). No shared EQ, sections, noise reduction, de-essing or resonance control.
+- **Already mastered: confidence.** Signs: a limiter ceiling (works at any loudness, so quieter masters with headroom are caught), peak-to-loudness, loudness range, flat tops; loudness only supports. Confidence 0–1 (likely ≥ 0.6, possible ≥ 0.4). Settings: *as usual / auto / always* (manual override). Protected takes are checked against **measured** gain reduction (compressor ≤ 0.8 dB average and ≤ 2 dB most, clipper ≤ 3 dB on ≤ 1 % of the song, limiter ≤ 1 dB average); if exceeded, one lighter second pass is rendered and both are reported.
+- **Restoration strength** (Settings, tap to cycle): *as before* (v0.8.8, PCM-identical), *off*, *conservative*, *balanced*, *intensive*. The adaptive modes judge each steady tone: mains frequencies and their harmonics, and whines above 6 kHz, count as interference; a tone within 15 cents of a musical note below 2 kHz (e.g. 207.65 Hz, G♯3) and harmonic partials count as music. Uncertain findings are reported, not treated. Top-end clean-up is blended by strength and left untouched through high-frequency attacks (cymbals, picking, consonants). The combined tonal change of the shared stage is measured by octave and flagged for listening when large.
+- **Delivered files verified.** The WAV and FLAC are read back from their pending Download entries, tags included, and checked (PCM sample for sample, strict RIFF container, FLAC CRC/MD5, rate, depth, duration, loudness, true peak, SHA-256 of the delivered bytes) before anything is published. A technical failure abandons the save. The verification result is shown before the save is reported.
+- **Codec checks.** Safe only when COMPLETE; unavailable codecs, failed codecs and incomplete output are told apart; decoded MP3 and AAC durations are checked (0.25 s allowed for codec delay and padding); the full-track check is skipped with a reason when memory is short, and can be switched off (the 12-second check always runs).
+- **Translation.** Silence is not assessed; a silent channel fails balance; the non-destructive check is tested on both channels before and after.
+- **Forensics panel** (Settings → *Inspect source*): the inspector on the current song and its declared tags. It never infers authorship or watermarks.
+- **Report.** Technical file integrity, automated measurements, diagnostics and listening are separate sections. Provenance now states: Master Room does not perform dedicated watermark manipulation. Watermark survival is not verified.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`

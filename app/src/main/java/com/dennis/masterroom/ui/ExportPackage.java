@@ -3,6 +3,10 @@ package com.dennis.masterroom.ui;
 import com.dennis.masterroom.engine.Flac;
 import com.dennis.masterroom.engine.Release;
 
+import android.net.Uri;
+import com.dennis.masterroom.engine.ReleaseReport;
+import java.util.ArrayList;
+import java.util.List;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
@@ -26,11 +30,16 @@ final class ExportPackage {
         publish(export, masterWav, temporaryDir, base, metadata, report, format, null);
     }
 
-    /** v0.9: with a context, the published files are reopened and verified and the release report is added to the session report. */
-    static void publish(Exporter export, File masterWav, File temporaryDir, String base,
+    /**
+     * v0.9.1: with a context, the WAV and FLAC are written as pending MediaStore entries, then read back from those
+     * entries (tags included) and verified before anything is published. A technical failure abandons the save and
+     * throws, so a failed export is never published as verified. Returns the report's one-line summary.
+     */
+    static String publish(Exporter export, File masterWav, File temporaryDir, String base,
                         Release.Info metadata, String report, ExportFormat format, ReleaseCheck.Context check) throws IOException {
         if (format == null) throw new IOException("No delivery format selected");
         File temporaryFlac = null;
+        List<File> delivered = new ArrayList<>();
         try {
             if (format.flac) {
                 temporaryFlac = File.createTempFile("masterroom-lossless-", ".flac", temporaryDir);
@@ -38,25 +47,43 @@ final class ExportPackage {
                 // Verify byte-for-byte equivalent decoded PCM and the FLAC integrity fields.
                 Flac.verify(temporaryFlac, masterWav);
             }
+            Uri wavUri = null, flacUri = null;
             if (format.wav)
-                export.add(base + "_24bit.wav", "audio/wav",
+                wavUri = export.add(base + "_24bit.wav", "audio/wav",
                         out -> Release.copyTagged(masterWav, out, metadata));
             if (format.flac) {
                 final File verifiedFlac = temporaryFlac;
-                export.add(base + "_24bit.flac", "audio/flac",
+                flacUri = export.add(base + "_24bit.flac", "audio/flac",
                         out -> copy(verifiedFlac, out));
             }
-            if (check != null) report = report + "\n\n" + ReleaseCheck.run(masterWav, temporaryFlac, format, check);
+            String summary = "";
+            if (check != null) {
+                // The delivered files, read back from their pending entries under their published names.
+                if (wavUri != null) delivered.add(rename(export.readBack(wavUri, temporaryDir, ".wav"), base + "_24bit.wav"));
+                if (flacUri != null) delivered.add(rename(export.readBack(flacUri, temporaryDir, ".flac"), base + "_24bit.flac"));
+                ReleaseReport rep = ReleaseCheck.run(masterWav, delivered, check);
+                summary = rep.summary();
+                report = report + "\n\n" + rep.text();
+                if (rep.statusOf("TECHNICAL") == ReleaseReport.Status.FAIL)
+                    throw new IOException("Not saved: the release check failed (" + rep.firstFailure() + ")");
+            }
             final byte[] reportBytes = report.getBytes(StandardCharsets.UTF_8);
             export.add(base + "_session.txt", "text/plain",
                     out -> out.write(reportBytes));
             export.publish();
+            return summary;
         } catch (IOException | RuntimeException e) {
             export.abandon();
             throw e;
         } finally {
             if (temporaryFlac != null && temporaryFlac.exists()) temporaryFlac.delete();
+            for (File f : delivered) f.delete();
         }
+    }
+
+    private static File rename(File f, String name) {
+        File to = new File(f.getParentFile(), "check-" + System.nanoTime() + "-" + name);
+        return f.renameTo(to) ? to : f;
     }
 
     private static void copy(File file, OutputStream out) throws IOException {

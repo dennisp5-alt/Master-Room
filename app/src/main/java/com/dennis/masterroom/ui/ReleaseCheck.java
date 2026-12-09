@@ -23,12 +23,14 @@ final class ReleaseCheck {
         double asked = Double.NaN, ceiling = -1;
         String verdict;
         Streaming.Report quick;
+        boolean fullCodec = true;
         final List<String> provenance = new ArrayList<>();
     }
 
     private ReleaseCheck() {}
 
-    static String run(File masterWav, File flacOrNull, ExportFormat format, Context c) {
+    /** @param delivered the files as published (read back from their pending entries), WAV and/or FLAC */
+    static ReleaseReport run(File masterWav, List<File> delivered, Context c) {
         List<ExportCheck.Result> exports = new ArrayList<>();
         Streaming.Report full = null;
         Translation.Report tr = null;
@@ -38,14 +40,18 @@ final class ReleaseCheck {
         } catch (Exception | OutOfMemoryError e) {
             c.provenance.add("Final master could not be reopened for the checks: " + (e instanceof OutOfMemoryError ? "not enough memory" : e.getMessage()));
         }
-        // The master WAV holds the published PCM (its integers are what the WAV copy and the FLAC carry).
-        if (format.wav || master == null) exports.add(ExportCheck.verify(masterWav, master, 24, master == null ? 0 : master.rate));
-        if (flacOrNull != null) exports.add(ExportCheck.verify(flacOrNull, master, 24, master == null ? 0 : master.rate));
+        int rate = master == null ? 0 : master.rate;
+        for (File f : delivered) {
+            ExportCheck.Result r = ExportCheck.verify(f, master, 24, rate);
+            r.file = f.getName().replaceFirst("^check-\\d+-", "");
+            exports.add(r);
+        }
         if (master != null) {
-            full = Streaming.checkFull(master);
+            if (c.fullCodec) full = Streaming.checkFull(master);
             try { tr = Translation.check(master); } catch (OutOfMemoryError e) { tr = null; }
         }
-        Forensics.Report none = null;
-        return ReleaseReport.forFiles(c.asked, c.ceiling, c.verdict, c.quick, exports, full, tr, none, c.provenance).text();
+        ReleaseReport rep = ReleaseReport.forFiles(c.asked, c.ceiling, c.verdict, c.quick, exports, full, tr, null, c.provenance);
+        if (!c.fullCodec) rep.note("Codec check, full track", "switched off in Settings (the 12-second check still ran)");
+        return rep;
     }
 }

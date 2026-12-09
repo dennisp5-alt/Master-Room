@@ -43,6 +43,7 @@ import com.dennis.masterroom.engine.SourceInfo;
 import com.dennis.masterroom.engine.Spotify;
 import com.dennis.masterroom.engine.Distortion;
 import com.dennis.masterroom.engine.Engineer;
+import com.dennis.masterroom.engine.Forensics;
 import com.dennis.masterroom.engine.Mastered;
 import com.dennis.masterroom.engine.Listen;
 import com.dennis.masterroom.engine.Preview;
@@ -177,6 +178,9 @@ public final class MainActivity extends Activity {
     private static boolean commercial, cleanUpOn = true;
     /** v0.9 options, both off by default: an extra minimal-intervention take, and a lighter hand on already-mastered sources. */
     private static boolean preserveOn, protectOn;
+    /** v0.9.1: manual protection override, full-track codec check, restoration strength. */
+    private static boolean forceProtectOn, fullCodecOn = true;
+    private static Engineer.Restoration restorationNow = Engineer.Restoration.LEGACY;
     /** The settings behind the newest takes, and the song they came from. */
     private static String roundLabel = "", masteredSong;
     private static double refPunch = Double.NaN, refWidth = Double.NaN, refLow = Double.NaN;
@@ -219,6 +223,10 @@ public final class MainActivity extends Activity {
         cleanUpOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("cleanUp", true);
         preserveOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("preserveTake", false);
         protectOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("protectMastered", false);
+        forceProtectOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("forceProtect", false);
+        fullCodecOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("fullCodec", true);
+        try { restorationNow = Engineer.Restoration.valueOf(getSharedPreferences("choices", MODE_PRIVATE).getString("restoration", "LEGACY")); }
+        catch (IllegalArgumentException e) { restorationNow = Engineer.Restoration.LEGACY; }
         SharedPreferences choices = getSharedPreferences("choices", MODE_PRIVATE);
         exportFormat = ExportFormat.restore(choices.getString("exportFormat", null),
                 choices.getBoolean("flac", false));
@@ -836,15 +844,23 @@ public final class MainActivity extends Activity {
         tone.addView(parts.segment("Commercial", commercial, Look.strong, v -> setChoice("commercial", true)));
         clean.addView(parts.segment("Clean-up on", cleanUpOn, Look.strong, v -> setChoice("cleanUp", true)));
         clean.addView(parts.segment("Clean-up off", !cleanUpOn, Look.strong, v -> setChoice("cleanUp", false)));
-        LinearLayout keep = parts.row(), protect = parts.row();
+        LinearLayout keep = parts.row(), protect = parts.row(), restore = parts.row(), checks = parts.row();
         keep.addView(parts.segment("Preserve take off", !preserveOn, Look.strong, v -> setChoice("preserveTake", false)));
         keep.addView(parts.segment("Preserve take on", preserveOn, Look.strong, v -> setChoice("preserveTake", true)));
-        protect.addView(parts.segment("Mastered: as usual", !protectOn, Look.strong, v -> setChoice("protectMastered", false)));
-        protect.addView(parts.segment("Mastered: protect", protectOn, Look.strong, v -> setChoice("protectMastered", true)));
+        boolean auto = protectOn && !forceProtectOn;
+        protect.addView(parts.segment("Mastered: as usual", !protectOn && !forceProtectOn, Look.strong, v -> { setChoice("forceProtect", false); setChoice("protectMastered", false); }));
+        protect.addView(parts.segment("Mastered: auto", auto, Look.strong, v -> { setChoice("forceProtect", false); setChoice("protectMastered", true); }));
+        protect.addView(parts.segment("Mastered: always", forceProtectOn, Look.strong, v -> { setChoice("protectMastered", true); setChoice("forceProtect", true); }));
+        restore.addView(parts.segment("Restoration: " + restorationLabel(restorationNow) + " (tap to change)", true, Look.strong, v -> cycleRestoration()));
+        checks.addView(parts.segment("Full codec check on", fullCodecOn, Look.strong, v -> setChoice("fullCodec", true)));
+        checks.addView(parts.segment("Off (12 s only)", !fullCodecOn, Look.strong, v -> setChoice("fullCodec", false)));
+        checks.addView(parts.segment("Inspect source", false, Look.strong, v -> inspectSource()));
         strengthRow.addView(tone, Parts.line(Look.dp(48), 0));
         strengthRow.addView(clean, Parts.line(Look.dp(48), 6));
         strengthRow.addView(keep, Parts.line(Look.dp(48), 6));
         strengthRow.addView(protect, Parts.line(Look.dp(48), 6));
+        strengthRow.addView(restore, Parts.line(Look.dp(48), 6));
+        strengthRow.addView(checks, Parts.line(Look.dp(48), 6));
     }
 
     private LinearLayout flacRow;
@@ -874,9 +890,70 @@ public final class MainActivity extends Activity {
         if (key.equals("commercial")) commercial = on;
         else if (key.equals("preserveTake")) preserveOn = on;
         else if (key.equals("protectMastered")) protectOn = on;
+        else if (key.equals("forceProtect")) forceProtectOn = on;
+        else if (key.equals("fullCodec")) fullCodecOn = on;
         else cleanUpOn = on;
         getSharedPreferences("choices", MODE_PRIVATE).edit().putBoolean(key, on).apply();
         drawStrength();
+    }
+
+    private static String restorationLabel(Engineer.Restoration r) {
+        switch (r) { case OFF: return "off"; case CONSERVATIVE: return "conservative"; case BALANCED: return "balanced"; case INTENSIVE: return "intensive"; default: return "as before"; }
+    }
+
+    /** v0.9.1: as before (v0.8.8, identical), off, conservative, balanced, intensive. */
+    private void cycleRestoration() {
+        Engineer.Restoration[] all = Engineer.Restoration.values();
+        restorationNow = all[(restorationNow.ordinal() + 1) % all.length];
+        getSharedPreferences("choices", MODE_PRIVATE).edit().putString("restoration", restorationNow.name()).apply();
+        drawStrength();
+    }
+
+    /**
+     * v0.9.1 optional Audio Forensics Inspector: measures the current song (non-destructive) and the tags its file
+     * declares, and shows the findings. It never infers who or what made the recording, or a watermark.
+     */
+    private void inspectSource() {
+        final File src = sessionDir == null ? null : new File(sessionDir, "source.wav");
+        final Uri from = songUri;
+        if ((src == null || !src.isFile()) && from == null) { Toast.makeText(this, "Open or master a song first", Toast.LENGTH_SHORT).show(); return; }
+        Toast.makeText(this, "Inspecting the source…", Toast.LENGTH_SHORT).show();
+        worker.execute(() -> {
+            String text;
+            File tags = null;
+            try {
+                Audio a = src != null && src.isFile() ? Wav.read(src) : Decoder.open(app, from, new SourceInfo());
+                if (from != null) tags = copyHead(from);
+                Forensics.Report r = Forensics.inspect(a, tags);
+                text = r.describe();
+            } catch (Throwable e) {
+                text = "The inspector could not run: " + (e instanceof OutOfMemoryError ? "not enough memory" : e.getMessage());
+            } finally {
+                if (tags != null) tags.delete();
+            }
+            final String shown = text;
+            main.post(() -> ui(a -> {
+                android.widget.ScrollView sv = new android.widget.ScrollView(a);
+                TextView tv = new TextView(a);
+                tv.setText(shown); tv.setTextIsSelectable(true); tv.setPadding(Look.dp(16), Look.dp(12), Look.dp(16), Look.dp(12));
+                sv.addView(tv);
+                new android.app.AlertDialog.Builder(a).setTitle("Audio Forensics Inspector").setView(sv).setPositiveButton("Close", null).show();
+            }));
+        });
+    }
+
+    /** The first 4 MB of the original file, under its own extension, so its declared tags can be read. */
+    private static File copyHead(Uri uri) throws IOException {
+        String name = String.valueOf(uri.getLastPathSegment()).toLowerCase(java.util.Locale.US);
+        String type = String.valueOf(app.getContentResolver().getType(uri));
+        String ext = name.endsWith(".flac") || type.contains("flac") ? ".flac" : name.endsWith(".mp3") || type.contains("mpeg") ? ".mp3" : name.endsWith(".wav") || type.contains("wav") ? ".wav" : ".bin";
+        File out = File.createTempFile("masterroom-tags-", ext, app.getCacheDir());
+        try (java.io.InputStream in = app.getContentResolver().openInputStream(uri); java.io.OutputStream o = new java.io.FileOutputStream(out)) {
+            if (in == null) return out;
+            byte[] b = new byte[1 << 16]; long left = ext.equals(".flac") ? Long.MAX_VALUE : 4L << 20;
+            for (int n; left > 0 && (n = in.read(b, 0, (int) Math.min(b.length, left))) > 0; left -= n) o.write(b, 0, n);
+        }
+        return out;
     }
 
     /** Opens the list with the top of it in view, clear of the master button. */
@@ -2316,6 +2393,9 @@ public final class MainActivity extends Activity {
         final Engineer.Options options = new Engineer.Options();
         options.cleanUp = cleanUpOn;
         options.protectMastered = protectOn;
+        options.forceProtect = forceProtectOn;
+        options.keepSource = preserveOn;
+        options.restoration = restorationNow;
         options.fromStems = stems != null;
         final boolean same = song.equals(masteredSong) && sessionDir != null && new File(sessionDir, "source.wav").exists();
         final String settings = settingsLabel();
@@ -2607,8 +2687,9 @@ public final class MainActivity extends Activity {
                 ReleaseCheck.Context check = new ReleaseCheck.Context();
                 check.asked = chosen.asked; check.ceiling = chosen.ceiling; check.verdict = chosen.verdict; check.quick = chosen.quick;
                 check.provenance.add("Take saved: " + chosen.name + (chosen.earlier ? " (from an earlier round)" : ""));
+                check.fullCodec = fullCodecOn;
                 RenderService.update(app, "Saving " + chosen.name + ": verifying the release", -1);
-                ExportPackage.publish(export, chosen.files[0], sessionDir, base,
+                final String verified = ExportPackage.publish(export, chosen.files[0], sessionDir, base,
                         info, report, selectedFormat, check);
                 addToAlbum(chosen);
                 // The files are out. Now the session notes the take as saved, on storage, before saying so.
@@ -2619,9 +2700,10 @@ public final class MainActivity extends Activity {
                 } catch (IOException | RuntimeException e) {
                     notKept = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 }
-                final String said = notKept == null
-                        ? "Saved " + selectedFormat.label + " to Download/Master Room with session report"
-                        : "Saved " + selectedFormat.label + " to Download/Master Room. The session could not note it (" + notKept + ")";
+                // v0.9.1: the verification result comes first, then the save.
+                final String said = "Release check: " + verified + ". "
+                        + (notKept == null ? "Saved " + selectedFormat.label + " to Download/Master Room with session report"
+                        : "Saved " + selectedFormat.label + " to Download/Master Room. The session could not note it (" + notKept + ")");
                 main.post(() -> {
                     saving = false;
                     remember("saved", chosen.take);
