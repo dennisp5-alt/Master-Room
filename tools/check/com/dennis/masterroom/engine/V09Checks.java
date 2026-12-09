@@ -14,11 +14,28 @@ public final class V09Checks {
     static void ok(boolean c, String what) { System.out.println((c ? "PASS " : "FAIL ") + what); if (!c) failures++; }
     static final Engineer.Progress QUIET = (s, p) -> {};
 
-    /** A loud, limited copy, like a streaming-ready master: gain, then a hard-knee saturating limit near full scale. */
+    /** A loud, limited copy, like a streaming-ready master: gain, then a look-ahead brickwall limiter at -0.3 dBFS. */
     static Audio denseMaster(Audio in) {
-        Audio a = in.gained(12 - Loudness.measure(in).integrated - 21); // about -9 LUFS before limiting
-        for (int i = 0; i < a.frames(); i++) { a.l[i] = (float) (0.97 * Math.tanh(a.l[i] / 0.97)); a.r[i] = (float) (0.97 * Math.tanh(a.r[i] / 0.97)); }
-        return a;
+        Audio a = in.gained(-9 - Loudness.measure(in).integrated + 5); // pushed well into the limiter
+        int n = a.frames(), look = a.rate / 500, rel = a.rate / 20; // 2 ms look-ahead, 50 ms release
+        float ceiling = (float) Math.pow(10, -0.3 / 20);
+        double[] need = new double[n];
+        for (int i = 0; i < n; i++) need[i] = Math.min(1, ceiling / Math.max(1e-9, Math.max(Math.abs(a.l[i]), Math.abs(a.r[i]))));
+        double g = 1, fall = Math.exp(-1.0 / rel);
+        java.util.ArrayDeque<Integer> win = new java.util.ArrayDeque<>();
+        float[] l = new float[n], r = new float[n];
+        for (int i = 0; i < n + look; i++) {
+            if (i < n) { while (!win.isEmpty() && need[win.peekLast()] >= need[i]) win.pollLast(); win.addLast(i); }
+            int out = i - look;
+            if (out < 0) continue;
+            while (win.peekFirst() < out - look) win.pollFirst();
+            double target = need[win.peekFirst()];
+            g = target < g ? target : target - (target - g) * fall;
+            l[out] = (float) (a.l[out] * g); r[out] = (float) (a.r[out] * g);
+            float m = Math.max(Math.abs(l[out]), Math.abs(r[out]));
+            if (m > ceiling) { l[out] *= ceiling / m; r[out] *= ceiling / m; }
+        }
+        return new Audio(l, r, a.rate);
     }
 
     public static void main(String[] args) throws Exception {
@@ -99,8 +116,9 @@ public final class V09Checks {
         ok("FAIL".equals(tf.monoStatus) && "FAIL".equals(tf.lowStatus), "Translation: opposite polarity fails mono and low end (" + tf.describe() + ")");
         Audio lean = same.copy(); for (int i = 0; i < lean.frames(); i++) lean.r[i] *= 0.6f;
         ok("FAIL".equals(Translation.check(lean).balanceStatus), "Translation: 4.4 dB left lean fails balance");
+        float[] beforeL = keep.master.l.clone(), beforeR = keep.master.r.clone();
         Translation.Report tm = Translation.check(keep.master);
-        ok(Arrays.equals(keep.master.l, keep.master.l.clone()), "Translation leaves the master unchanged");
+        ok(Arrays.equals(beforeL, keep.master.l) && Arrays.equals(beforeR, keep.master.r), "Translation leaves both channels of the master unchanged (before/after PCM)");
 
         // 6. Forensics.
         Audio clipped = EngineChecks.sine(440, 3, 6, 48000, 0);
@@ -126,6 +144,8 @@ public final class V09Checks {
         System.out.println(gr.text());
         for (File f : dir.listFiles()) f.delete(); dir.delete();
         s.release();
+        V091Checks.run();
+        failures += V091Checks.failures;
         System.out.println(failures == 0 ? "ALL V0.9 CHECKS PASSED" : failures + " V0.9 CHECK(S) FAILED");
         if (failures > 0) System.exit(1);
     }

@@ -11,8 +11,11 @@ public final class Translation {
     public static final class Report {
         public double correlation, negativePercent, monoLossDb, lowCancelDb, smallSpeakerLossDb, balanceDb;
         public String monoStatus, lowStatus, smallStatus, balanceStatus;
+        /** v0.9.1: "silent" (nothing to assess), "left silent", "right silent", "mono" (identical channels) or "stereo". */
+        public String content = "stereo";
         public String describe() {
-            return String.format(Locale.US, "Mono: %s (loudness change %.1f dB, correlation %.2f, out of phase %.1f%% of the time). "
+            if (content.equals("silent")) return "Silent: translation not assessed";
+            return (content.equals("stereo") ? "" : "Content: " + content + ". ") + String.format(Locale.US, "Mono: %s (loudness change %.1f dB, correlation %.2f, out of phase %.1f%% of the time). "
                             + "Low end in mono: %s (%.1f dB below 120 Hz). Small speaker (180 Hz-10 kHz): %s (%.1f dB quieter). Balance: %s (left %+.1f dB against right)",
                     monoStatus, monoLossDb, correlation, negativePercent, lowStatus, lowCancelDb, smallStatus, smallSpeakerLossDb, balanceStatus, balanceDb);
         }
@@ -29,8 +32,20 @@ public final class Translation {
             mono[i] = (a.l[i] + a.r[i]) * 0.5f;
             sl += a.l[i] * (double) a.l[i]; sr += a.r[i] * (double) a.r[i]; slr += a.l[i] * (double) a.r[i];
         }
-        r.correlation = sl > 0 && sr > 0 ? slr / Math.sqrt(sl * sr) : 1;
-        r.balanceDb = sr > 0 && sl > 0 ? 10 * Math.log10(sl / sr) : 0;
+        // v0.9.1: silence and a silent channel are told apart from good mono compatibility.
+        double quiet = 1e-9 * Math.max(1, n); // about -90 dBFS RMS
+        boolean lSilent = sl <= quiet, rSilent = sr <= quiet;
+        if (lSilent && rSilent) {
+            r.content = "silent";
+            r.monoStatus = r.lowStatus = r.smallStatus = r.balanceStatus = "NOT TESTED";
+            r.correlation = Double.NaN; r.balanceDb = Double.NaN;
+            return r;
+        }
+        boolean identical = true;
+        for (int i = 0; i < n && identical; i++) if (a.l[i] != a.r[i]) identical = false;
+        r.content = lSilent ? "left channel silent" : rSilent ? "right channel silent" : identical ? "mono (identical channels)" : "stereo";
+        r.correlation = lSilent || rSilent ? 0 : slr / Math.sqrt(sl * sr);
+        r.balanceDb = lSilent ? Double.NEGATIVE_INFINITY : rSilent ? Double.POSITIVE_INFINITY : 10 * Math.log10(sl / sr);
         // Share of 400 ms blocks (with signal) whose correlation is negative.
         int block = Math.max(1, a.rate * 2 / 5), blocks = 0, neg = 0;
         for (int s = 0; s + block <= n; s += block) {
@@ -53,7 +68,8 @@ public final class Translation {
         r.monoStatus = r.monoLossDb < -6 || r.negativePercent > 25 ? "FAIL" : r.monoLossDb < -3 || r.correlation < 0.2 || r.negativePercent > 5 ? "WARNING" : "PASS";
         r.lowStatus = r.lowCancelDb < -4 ? "FAIL" : r.lowCancelDb < -1.5 ? "WARNING" : "PASS";
         r.smallStatus = r.smallSpeakerLossDb > 8 ? "WARNING" : "PASS"; // a bass-led song loses more; a listening point, never a failure
-        r.balanceStatus = Math.abs(r.balanceDb) > 3 ? "FAIL" : Math.abs(r.balanceDb) > 1 ? "WARNING" : "PASS";
+        r.balanceStatus = lSilent || rSilent || Math.abs(r.balanceDb) > 3 ? "FAIL" : Math.abs(r.balanceDb) > 1 ? "WARNING" : "PASS";
+        if (lSilent || rSilent) r.monoStatus = "FAIL"; // one side missing: not a mono-compatible stereo master
         return r;
     }
 

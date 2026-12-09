@@ -36,11 +36,43 @@ public final class ReleaseReport {
 
     public long count(Status s) { return lines.stream().filter(l -> l.status == s).count(); }
 
+    /** v0.9.1: technical file integrity is kept apart from audio measurements and from listening. */
+    static String group(Line l) {
+        if (l.check.startsWith("Exported file") || l.check.equals("Exported files")) return "TECHNICAL FILE INTEGRITY";
+        if (l.check.equals("Listening")) return "LISTENING (subjective; not assessed by this report)";
+        if (l.check.startsWith("Forensics")) return "DIAGNOSTICS (informational)";
+        return "AUDIO MEASUREMENTS (automated; not a judgement of how it sounds)";
+    }
+
+    /** The worst status among lines of one group (NOT TESTED counts as not passed). */
+    public Status statusOf(String groupStart) {
+        Status worst = null;
+        for (Line l : lines) {
+            if (!group(l).startsWith(groupStart)) continue;
+            if (l.status == Status.FAIL) return Status.FAIL;
+            if (worst == null || l.status.ordinal() > worst.ordinal()) worst = l.status;
+        }
+        return worst == null ? Status.NOT_TESTED : worst;
+    }
+
+    /** One line for the save message, shown before the save is called successful. */
+    public String summary() {
+        return String.format(Locale.US, "File integrity %s; measurements %d PASS, %d WARNING, %d FAIL, %d NOT TESTED; listening not assessed",
+                statusOf("TECHNICAL").word(), count(Status.PASS), count(Status.WARNING), count(Status.FAIL), count(Status.NOT_TESTED));
+    }
+
     public String text() {
         StringBuilder b = new StringBuilder("RELEASE VERIFICATION\n");
         b.append(String.format(Locale.US, "Summary: %d PASS, %d WARNING, %d FAIL, %d NOT TESTED%n", count(Status.PASS), count(Status.WARNING), count(Status.FAIL), count(Status.NOT_TESTED)));
-        for (Line l : lines) b.append(String.format(Locale.US, "[%s] %s: %s%n", l.status.word(), l.check, l.detail));
-        b.append("These checks measure the files. They cannot approve the sound: decide by level-matched listening and a blind comparison.\n");
+        for (String g : new String[]{"TECHNICAL", "AUDIO", "DIAGNOSTICS", "LISTENING"}) {
+            boolean head = false;
+            for (Line l : lines) {
+                if (!group(l).startsWith(g)) continue;
+                if (!head) { b.append('\n').append(group(l)).append('\n'); head = true; }
+                b.append(String.format(Locale.US, "[%s] %s: %s%n", l.status.word(), l.check, l.detail));
+            }
+        }
+        b.append("\nThese checks measure the files. They cannot approve the sound: decide by level-matched listening and a blind comparison.\n");
         if (!provenance.isEmpty()) { b.append("\nPROVENANCE\n"); for (String p : provenance) b.append(p).append('\n'); }
         return b.toString();
     }
@@ -58,7 +90,9 @@ public final class ReleaseReport {
         else rep.targetLines(r.askedLufs, r.ceilingDb, first, r.after.loudness.integrated, r.after.truePeakDb, r.verdict, r.streaming);
         rep.add("Codec check, full track", codecStatus(full), codecDetail(full));
         if (translation == null) rep.add("Playback translation", Status.NOT_TESTED, "not run");
+        else if ("silent".equals(translation.content)) rep.add("Playback translation", Status.NOT_TESTED, "the master is silent");
         else {
+            if (!"stereo".equals(translation.content)) rep.add("Channel content", translation.content.contains("silent") ? Status.FAIL : Status.PASS, translation.content);
             rep.add("Mono compatibility", st(translation.monoStatus), String.format(Locale.US, "loudness change %.1f dB, correlation %.2f, out of phase %.1f%% of the time", translation.monoLossDb, translation.correlation, translation.negativePercent));
             rep.add("Low end in mono", st(translation.lowStatus), String.format(Locale.US, "%.1f dB below 120 Hz when summed", translation.lowCancelDb));
             rep.add("Small speaker", st(translation.smallStatus), String.format(Locale.US, "%.1f dB quieter through 180 Hz-10 kHz", translation.smallSpeakerLossDb));
@@ -77,7 +111,7 @@ public final class ReleaseReport {
             for (String n : r.notes) rep.provenance.add("Take processing: " + n);
         }
         if (exports != null) for (ExportCheck.Result e : exports) rep.provenance.add("Delivered: " + e.file + " SHA-256 " + e.sha256);
-        rep.provenance.add("Made with Master Room. Source and processing are recorded as they happened; no provenance or watermark is altered or removed.");
+        rep.provenance.add("Made with Master Room. Source and processing are recorded as they happened. Master Room does not perform dedicated watermark manipulation. Watermark survival is not verified.");
         return rep;
     }
 

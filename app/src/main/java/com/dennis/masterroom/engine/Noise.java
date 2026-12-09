@@ -28,6 +28,10 @@ final class Noise {
         private double[] maxCut;
 
         boolean found() { return hiss || !tonesHz.isEmpty(); }
+        /** v0.9.1: findings judged too uncertain to treat, reported in words. */
+        final List<String> uncertain = new ArrayList<>();
+        /** v0.9.1: confidence per tone, same order as tonesHz (filled by judge). */
+        final List<Double> toneConfidence = new ArrayList<>();
 
         String describe() {
             if (!found()) return measured ? "Hiss, whine and hum: none found"
@@ -242,6 +246,63 @@ final class Noise {
             if (highest - lowest > 2 || 10 * Math.log10(Math.max(1e-20, power[k] * scale)) < -90) continue;
             mark(out, power, k, hz);
         }
+    }
+
+    /**
+     * v0.9.1 confidence for each finding, so a sustained musical note is not mistaken for interference.
+     * Evidence for interference: mains frequency or harmonic (n x 50 or 60 Hz), a whine above 6 kHz (fundamentals
+     * rarely sit there). Evidence for music: within 15 cents of an equal-tempered note (A = 440 Hz) below 2 kHz,
+     * and harmonic partials of the same tone. Tones and hiss below the threshold are left in and reported;
+     * treated ones are scaled by the strength.
+     */
+    static void judge(Finding f, int rate, double threshold, double strength) {
+        if (f.treat == null) return;
+        int size = (f.treat.length - 1) * 2;
+        double hz = (double) rate / size;
+        List<Double> keep = new ArrayList<>();
+        for (double t : f.tonesHz) {
+            double c = toneConfidence(t, f.tonesHz);
+            f.toneConfidence.add(c);
+            if (c >= threshold) { keep.add(t); continue; }
+            int k = (int) Math.round(t / hz);
+            for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) { f.treat[k + j] = false; f.maxCut[k + j] = 0; }
+            f.uncertain.add(String.format(Locale.US, "tone at %s (confidence %.2f: %s)", Finding.hz(t), c, why(t, f.tonesHz)));
+        }
+        f.tonesHz.clear(); f.tonesHz.addAll(keep);
+        if (f.hiss) {
+            double c = Math.max(0, Math.min(1, (f.hissDb - MIN_HISS_DB) / 12)); // stronger, steadier hiss above the floor: more certain
+            if (c < threshold) {
+                f.hiss = false;
+                for (int k = (int) (HISS_FROM_HZ / hz); k < f.treat.length; k++) if (!keep.contains(k * hz)) { f.treat[k] = false; f.maxCut[k] = 0; }
+                f.uncertain.add(String.format(Locale.US, "hiss at %.0f dBFS (confidence %.2f: faint)", f.hissDb, c));
+            }
+        }
+        for (int k = 0; k < f.maxCut.length; k++) f.maxCut[k] = Math.min(f.maxCut[k] * strength, MOST_TONE_DB * 1.25);
+    }
+
+    static double toneConfidence(double t, List<Double> all) {
+        double c = 0.5;
+        if (mains(t)) c += 0.35;
+        if (t >= WHINE_FROM_HZ) c += 0.25;
+        if (!mains(t) && t < 2000 && cents(t) <= 15) c -= 0.25;
+        if (!mains(t) && t < 2000) for (double o : all) if (Math.abs(o / t - Math.rint(o / t)) < 0.01 && Math.rint(o / t) >= 2) { c -= 0.1; break; }
+        return Math.max(0, Math.min(1, c));
+    }
+
+    static boolean mains(double t) {
+        for (int base : new int[]{50, 60}) for (int n = 1; n <= 12; n++) if (Math.abs(t - n * base) <= 1.0) return true;
+        return false;
+    }
+
+    /** Distance in cents to the nearest equal-tempered note (A4 = 440 Hz). */
+    static double cents(double t) { double x = 1200 * Math.log(t / 440.0) / Math.log(2); return Math.abs(x - 100 * Math.rint(x / 100)); }
+
+    private static String why(double t, List<Double> all) {
+        List<String> w = new ArrayList<>();
+        if (!mains(t) && t < 2000 && cents(t) <= 15) w.add(String.format(Locale.US, "%.0f cents from a musical note", cents(t)));
+        if (!mains(t)) w.add("not a mains frequency");
+        if (t < WHINE_FROM_HZ) w.add("in the musical range");
+        return String.join(", ", w);
     }
 
     /** Eases noise down where it lies, in place. */

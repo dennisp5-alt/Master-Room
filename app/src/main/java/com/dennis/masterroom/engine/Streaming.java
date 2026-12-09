@@ -32,7 +32,12 @@ public final class Streaming {
         public final List<String> failures = new ArrayList<>();
         /** COMPLETE: every codec tried came back. INCOMPLETE: some did not. FAILED: none did. Never treated as a pass when not COMPLETE. */
         public String status() { return attempted == 0 ? "NOT RUN" : failures.isEmpty() && lines.size() == attempted ? "COMPLETE" : lines.isEmpty() ? "FAILED" : "INCOMPLETE"; }
-        public boolean safe() { return worstPeakDb <= 0; }
+        /** Why a check did not run at all (e.g. not enough memory), when status() is NOT RUN. */
+        public String notRunReason = "";
+        /** v0.9.1: safe only when every codec tried came back (COMPLETE) and none decoded over 0 dBTP. */
+        public boolean safe() { return "COMPLETE".equals(status()) && worstPeakDb <= 0; }
+        /** Codecs this device does not have (not tried, so neither failed nor passed). */
+        public final List<String> unavailable = new ArrayList<>();
         public String verdict() {
             if (lines.isEmpty()) return "Could not be run on this phone";
             StringBuilder b = new StringBuilder();
@@ -74,7 +79,23 @@ public final class Streaming {
      * v0.9: the same encode, decode and measure over the whole selected master, not 12 seconds. Run for the
      * final master only. A codec that fails or runs out of memory is reported as such, never as safe.
      */
-    public static Report checkFull(Audio master) { return run(master, true); }
+    public static Report checkFull(Audio master) {
+        long need = (long) master.frames() * 8L * 4L; // float stereo, about four copies alive at once (resampled, WAV, decoded, measuring)
+        if (need > freeMemory()) {
+            Report r = new Report();
+            r.coverage = "full track " + Distortion.clock(master.seconds());
+            r.notRunReason = String.format(java.util.Locale.US, "not enough memory for a %s track (needs about %d MB, %d MB free); the 12-second check still ran",
+                    Distortion.clock(master.seconds()), need >> 20, freeMemory() >> 20);
+            return r;
+        }
+        return run(master, true);
+    }
+
+    /** Memory the check may use; replaceable in tests. */
+    static java.util.function.LongSupplier memory = () -> { Runtime rt = Runtime.getRuntime(); return rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()); };
+    static long freeMemory() { return memory.getAsLong(); }
+    /** Codec delay and padding allowed in a decoded duration (AAC primes 1024-2112 samples and pads a frame). */
+    static final double DURATION_SLACK_SECONDS = 0.25;
 
     private static Report run(Audio master, boolean full) {
         Report out = new Report();
@@ -91,9 +112,9 @@ public final class Streaming {
                     try {
                         Release.encode(wav, mp3, new Release.Info(), kbps);
                         Audio back = Release.decode(mp3);
-                        if (full && Math.abs(back.frames() - piece.frames()) > 44100 / 2)
-                            out.failures.add(String.format(Locale.US, "MP3 %d: decoded %.1f s of %.1f s", kbps, back.seconds(), piece.seconds()));
-                        add(out, "MP3 " + kbps, back, lufs);
+                        if (Math.abs(back.seconds() - piece.seconds()) > DURATION_SLACK_SECONDS)
+                            out.failures.add(String.format(Locale.US, "MP3 %d: decoded %.2f s of %.2f s (incomplete output)", kbps, back.seconds(), piece.seconds()));
+                        else add(out, "MP3 " + kbps, back, lufs);
                     } catch (IOException | RuntimeException | OutOfMemoryError e) {
                         if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
                         out.failures.add("MP3 " + kbps + ": " + why(e));
@@ -104,11 +125,15 @@ public final class Streaming {
                 mp3.delete();
             }
             Codec phone = phoneCodec;
+            if (phone == null) out.unavailable.add("AAC (no encoder on this device)");
             if (phone != null) {
                 Engineer.checkStop();
                 out.attempted++;
                 try {
-                    add(out, phone.name(), phone.roundTrip(piece), lufs);
+                    Audio back = phone.roundTrip(piece);
+                    if (Math.abs(back.seconds() - piece.seconds()) > DURATION_SLACK_SECONDS)
+                        out.failures.add(String.format(Locale.US, "%s: decoded %.2f s of %.2f s (incomplete output)", phone.name(), back.seconds(), piece.seconds()));
+                    else add(out, phone.name(), back, lufs);
                 } catch (IOException | RuntimeException | OutOfMemoryError e) {
                     if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
                     out.failures.add(phone.name() + ": " + why(e));

@@ -16,6 +16,12 @@ final class DynamicBand {
     static final class Outcome { double maxCutDb, activePercent; }
 
     /** Harsh moments in the presence range, measured against the rest of the sound. */
+    /** v0.9.1: the same band with its most cut scaled (1 returns the settings unchanged, so legacy output is identical). */
+    static Settings scaled(Settings s, double k) {
+        if (k == 1) return s;
+        return new Settings(s.name, s.fromHz, s.toHz, s.thresholdDb, s.slope, s.maxCutDb * k, s.minShareDb, s.relative);
+    }
+
     static Settings harshness() { return new Settings("Harshness", 2500, 6000, 2.5, 0.6, 3.0, -22, true); }
     /** Sharp esses. */
     static Settings sibilance() { return new Settings("Sibilance", 6000, 11000, 4.0, 0.6, 4.0, -26, true); }

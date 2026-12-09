@@ -103,6 +103,23 @@ public final class Engineer {
          * so a session without it is identical to v0.8.8.
          */
         public boolean protectMastered;
+        /** v0.9.1 manual override: protect whatever the detector says. */
+        public boolean forceProtect;
+        /** v0.9.1: keep the untouched source for the Preserve take's minimal path (costs one temporary file). */
+        public boolean keepSource;
+        /** v0.9.1 restoration strength. LEGACY is v0.8.8's behaviour, PCM-identical. */
+        public Restoration restoration = Restoration.LEGACY;
+    }
+
+    /** v0.9.1 restoration strengths for noise, resonance/top-end clean-up, harshness and sibilance. */
+    public enum Restoration {
+        LEGACY("as in v0.8.8"), OFF("off"), CONSERVATIVE("conservative: high-confidence defects only, half strength"),
+        BALANCED("balanced: confidence-gated, normal strength"), INTENSIVE("intensive: lower confidence accepted, stronger");
+        public final String words;
+        Restoration(String w) { words = w; }
+        boolean adaptive() { return this == CONSERVATIVE || this == BALANCED || this == INTENSIVE; }
+        double strength() { return this == CONSERVATIVE ? 0.5 : this == INTENSIVE ? 1.25 : this == OFF ? 0 : 1; }
+        double threshold() { return this == CONSERVATIVE ? 0.75 : this == INTENSIVE ? 0.35 : 0.55; }
     }
 
     public static final class Session {
@@ -121,7 +138,7 @@ public final class Engineer {
         Listen preparedTone;
         /** The shared work waits on storage, as each take needs it only at the start. */
         void keep(Audio a) {
-            release();
+            dropPrepared(); // not release(): the kept source (Preserve) must survive
             try {
                 File dir = workDir();
                 prepared = File.createTempFile(WORK_PREFIX, WORK_SUFFIX, dir);
@@ -130,7 +147,7 @@ public final class Engineer {
                 rate = a.rate;
                 a.store(prepared);
             } catch (java.io.IOException e) {
-                release();
+                dropPrepared();
                 throw new IllegalStateException("Not enough free storage on this phone", e);
             }
         }
@@ -145,8 +162,38 @@ public final class Engineer {
         File preparedFile() { return prepared; }
         /** Frees the working copy once every take is rendered. Safe to call more than once. */
         public void release() {
+            dropPrepared();
+            dropSource();
+        }
+        private void dropPrepared() {
             File f = prepared;
             prepared = null;
+            if (f == null) return;
+            f.delete();
+            synchronized (LIVE) { LIVE.remove(f.getAbsoluteFile()); }
+        }
+        /** v0.9.1: the untouched source on storage, for the Preserve take (only when Options.keepSource). */
+        private File source;
+        private int sourceFrames;
+        void keepSource(Audio a) {
+            dropSource();
+            try {
+                source = File.createTempFile(WORK_PREFIX, WORK_SUFFIX, workDir());
+                synchronized (LIVE) { LIVE.add(source.getAbsoluteFile()); }
+                sourceFrames = a.frames();
+                a.store(source);
+            } catch (java.io.IOException e) {
+                dropSource();
+                throw new IllegalStateException("Not enough free storage on this phone", e);
+            }
+        }
+        boolean hasSource() { return source != null; }
+        Audio loadSource() {
+            try { return Audio.load(source, sourceFrames, rate); }
+            catch (java.io.IOException e) { throw new IllegalStateException("The kept source could not be read back", e); }
+        }
+        private void dropSource() {
+            File f = source; source = null;
             if (f == null) return;
             f.delete();
             synchronized (LIVE) { LIVE.remove(f.getAbsoluteFile()); }
@@ -240,15 +287,17 @@ public final class Engineer {
         target = target.forSong(s.before);
         s.target = target;
         // v0.9: measured every time (it only reads the file); it changes the processing only when switched on.
-        s.mastered = Mastered.find(s.before, Distortion.flatPeaks(in));
-        s.protect = options.protectMastered && s.mastered.mastered;
+        s.mastered = Mastered.find(s.before, in);
+        s.protect = options.forceProtect || (options.protectMastered && s.mastered.mastered);
+        if (options.keepSource) s.keepSource(in);
+        final double[] sourceBands = options.restoration != Restoration.LEGACY ? Restore.spectrum(in) : null;
         Eq.Moves m = Eq.decide(s.before, target, s.protect ? target.strength() * Mastered.EQ_STRENGTH : target.strength());
         s.moves = m;
         s.notes.add("Tone target: " + target.name);
         if (target.blend != null) s.notes.addAll(target.blend.notes());
         List<String> moves = m.describe();
         s.notes.add(moves.isEmpty() ? "Tone already close to target: no EQ" : "EQ: " + String.join(", ", moves));
-        if (s.protect) { s.notes.add(s.mastered.describe()); s.notes.add(Mastered.plan()); }
+        if (s.protect) { s.notes.add(s.mastered.describe() + (options.forceProtect && !s.mastered.mastered ? " — protection forced on by hand" : "")); s.notes.add(Mastered.plan()); }
         if (s.before.cutoffHz < 19000) s.notes.add(String.format(Locale.US, "Source stops near %.1f kHz, so nothing above that was boosted", s.before.cutoffHz / 1000));
 
         p.at("Checking for clicks and damage", 4);
@@ -268,23 +317,31 @@ public final class Engineer {
         Audio clean = fixed.audio;
         p.at("Cleaning up: listening for hiss and whine", 5);
         Noise.Finding noise = Noise.find(clean);
-        if (noise.found() && options.cleanUp && !s.protect) {
+        Restoration mode = options.cleanUp ? options.restoration : Restoration.OFF;
+        if (mode.adaptive()) s.notes.add("Restoration: " + mode.words);
+        if (mode.adaptive() && noise.found()) Noise.judge(noise, clean.rate, mode.threshold(), mode.strength());
+        if (noise.found() && options.cleanUp && !s.protect && mode != Restoration.OFF) {
             Noise.apply(clean, noise);
             s.noise = noise.describe() + String.format(Locale.US, ". Eased by up to %.0f dB in quiet moments", noise.most);
         } else {
-            s.noise = noise.describe() + (noise.found() ? (s.protect ? ". Left in: already-mastered protection" : ". Left in, because Clean-up is off") : "");
+            s.noise = noise.describe() + (noise.found() ? (s.protect ? ". Left in: already-mastered protection" : mode == Restoration.OFF && options.cleanUp ? ". Left in: restoration off" : ". Left in, because Clean-up is off") : "");
         }
+        if (!noise.uncertain.isEmpty()) s.notes.add("Not treated (uncertain, reported only): " + String.join("; ", noise.uncertain));
         s.notes.add(s.noise);
         if (options.fromStems) {
             s.notes.addAll(options.stemNotes);
         } else if (s.protect) {
             s.notes.add("Resonance control and top-end clean-up: left out (already-mastered protection)");
-        } else if (options.cleanUp) {
+        } else if (options.cleanUp && mode != Restoration.OFF) {
             p.at("Cleaning up resonances and swirl", 5);
             CleanUp.Outcome c = new CleanUp.Outcome();
+            Audio dry = mode.adaptive() ? clean : null;
             clean = CleanUp.apply(clean, c);
             s.notes.add(String.format(Locale.US, "Resonance control: up to %.1f dB, active %.0f%% of the song. Top-end clean-up: up to %.1f dB, active %.0f%%",
                     c.resonanceMaxDb, c.resonancePercent, c.swirlMaxDb, c.swirlPercent));
+            if (dry != null) s.notes.add(Restore.blend(dry, clean, Math.min(1, mode.strength()), mode != Restoration.INTENSIVE));
+        } else if (options.cleanUp) {
+            s.notes.add("Resonance control and top-end clean-up: off (restoration off)");
         } else {
             s.notes.add("Resonance control and top-end clean-up: off");
         }
@@ -296,7 +353,9 @@ public final class Engineer {
         double[] wanted = intended(m);
         p.at("Linear-phase EQ, mid and side", 8);
         final double lowCut = askedLufs <= -13.5 ? 0.8 : askedLufs <= -11.5 ? 1.5 : 2.5;
-        Audio out = shape(clean, m, plan, lowCut, options.fromStems || s.protect, s.notes, p);
+        double dyn = mode == Restoration.OFF ? 0 : mode.adaptive() ? mode.strength() : 1;
+        Audio out = shape(clean, m, plan, lowCut, options.fromStems || s.protect, s.notes, p, dyn);
+        if (sourceBands != null) s.notes.add(Restore.combined(sourceBands, out));
         Listen check = Listen.tone(out);
         for (int pass = 0; pass < 1; pass++) {
             double[] miss = Eq.missing(wanted, s.before.midDb, check.midDb, s.before.cutoffHz);
@@ -304,7 +363,7 @@ public final class Engineer {
             m.add(miss[0], miss[1], miss[2], miss[3], limit);
             p.at("Linear-phase EQ, checking the result", 11);
             out = null;
-            out = shape(clean, m, plan, lowCut, options.fromStems || s.protect, null, p);
+            out = shape(clean, m, plan, lowCut, options.fromStems || s.protect, null, p, dyn);
             check = Listen.tone(out);
         }
         s.notes.add("Applied after checking the result: " + String.join(", ", m.describe()));
@@ -320,7 +379,7 @@ public final class Engineer {
     }
 
     /** EQ and the corrective dynamics, from the repaired audio. */
-    private static Audio shape(Audio in, Eq.Moves m, Sections.Plan plan, double lowCut, boolean fromStems, List<String> notes, Progress p) {
+    private static Audio shape(Audio in, Eq.Moves m, Sections.Plan plan, double lowCut, boolean fromStems, List<String> notes, Progress p, double dyn) {
         float[] mid = new float[in.frames()], side = new float[in.frames()];
         for (int i = 0; i < mid.length; i++) { mid[i] = (in.l[i] + in.r[i]) * 0.5f; side[i] = (in.l[i] - in.r[i]) * 0.5f; }
         final double subsonic = 22, mono = m.monoBelowHz;
@@ -338,10 +397,11 @@ public final class Engineer {
         }
 
         p.at("Taming harsh and boomy moments", 14);
-        DynamicBand.Outcome harsh = fromStems ? null : DynamicBand.apply(mid, in.rate, DynamicBand.harshness());
-        DynamicBand.Outcome sib = fromStems ? null : DynamicBand.apply(mid, in.rate, DynamicBand.sibilance());
+        DynamicBand.Outcome harsh = fromStems || dyn <= 0 ? null : DynamicBand.apply(mid, in.rate, DynamicBand.scaled(DynamicBand.harshness(), dyn));
+        DynamicBand.Outcome sib = fromStems || dyn <= 0 ? null : DynamicBand.apply(mid, in.rate, DynamicBand.scaled(DynamicBand.sibilance(), dyn));
         DynamicBand.Outcome low = DynamicBand.apply(mid, in.rate, new DynamicBand.Settings("Low end", 0, 130, 3.0, 0.5, lowCut, -14, false));
-        if (notes != null && fromStems) notes.add(String.format(Locale.US, "Kick and bass peaks: up to %.1f dB on %.1f%%", low.maxCutDb, low.activePercent));
+        if (notes != null && (fromStems || harsh == null)) notes.add(String.format(Locale.US, "%sKick and bass peaks: up to %.1f dB on %.1f%%",
+                fromStems ? "" : "Harshness and sibilance: off (restoration off). ", low.maxCutDb, low.activePercent));
         else if (notes != null) notes.add(String.format(Locale.US, "Harshness: up to %.1f dB on %.1f%% of the song. Sibilance: up to %.1f dB on %.1f%%. Kick and bass peaks: up to %.1f dB on %.1f%%",
                 harsh.maxCutDb, harsh.activePercent, sib.maxCutDb, sib.activePercent, low.maxCutDb, low.activePercent));
         // Left and right take over the mid and side arrays, so no third copy is needed.
@@ -364,13 +424,20 @@ public final class Engineer {
     }
 
     public static Result master(Session s, Recipe asked, double askedLufs, Progress p) {
-        final Recipe take = s.protect && !asked.preserve ? Mastered.protect(asked) : asked;
+        final Recipe take = s.protect && !asked.preserve && !asked.protectedTake ? Mastered.protect(asked) : asked;
         final boolean light = take.preserve || take.protectedTake;
         long t0 = System.nanoTime();
         Result r = new Result();
         r.take = take; r.askedLufs = askedLufs;
         r.ceilingDb = ceilingFor(askedLufs);
-        Audio a = s.load();
+        boolean fromSource = take.preserve && s.hasSource();
+        Audio a = fromSource ? s.loadSource() : s.load();
+        if (fromSource) {
+            Result g = gainOnly(a, take, askedLufs, t0);
+            if (g != null) return g;
+            r.notes.add("Preserve from the untouched source: gain alone would pass the ceiling, so the true-peak limiter is used (at most "
+                    + Mastered.MOST_LIMITING_DB + " dB average; it stops short rather than limit harder)");
+        }
         r.stages.add(new Point("EQ and problem solving", a));
 
         p.at(take.label + ": riding sections", 20);
@@ -481,7 +548,7 @@ public final class Engineer {
         p.at(take.label + ": checking the master", 96);
         r.after = Listen.to(master);
         if (take.preserve) r.notes.add("Preserve: no rides, bus compression, colour, clipping or density; level from the true-peak limiter only");
-        else if (take.protectedTake) r.notes.add("Already-mastered protection: " + take.settings());
+        else if (take.protectedTake) { r.notes.add("Already-mastered protection: " + take.settings()); r.notes.add(Mastered.verify(r)); }
         r.notes.add(String.format(Locale.US, "Rides: up %.1f, down %.1f dB. Bus compressor: %.1f dB average, %.1f dB most", r.rideUpDb, r.rideDownDb, r.compressMeanDb, r.compressMaxDb));
         r.notes.add(String.format(Locale.US, "Clipper: %.1f dB on %.2f%% of the song. Limiter: %.2f dB average, %.1f dB most, over 1 dB %.1f%%, over 3 dB %.1f%%",
                 r.clipMaxDb, r.clippedPercent, r.limiterMeanDb, r.limiterMaxDb, r.over1Percent, r.over3Percent));
@@ -489,7 +556,58 @@ public final class Engineer {
             r.notes.add("This level is heavy work for this song. Compare it with a quieter version by ear");
         if (Math.abs(r.after.loudness.integrated - askedLufs) > 0.15)
             r.notes.add(String.format(Locale.US, "Asked for %.1f LUFS, stopped at %.1f to stay clean", askedLufs, r.after.loudness.integrated));
+        // v0.9.1: a protected take must stay within the limits as MEASURED; one lighter second pass if it did not.
+        if (take.protectedTake && !take.about.endsWith("second, lighter pass") && !Mastered.exceeded(r).isEmpty()) {
+            String first = Mastered.verify(r);
+            r.master = null; master = null;
+            Result again = master(s, Mastered.lighter(take), askedLufs, p);
+            again.notes.add(0, "First pass: " + first + ". Rendered again lighter");
+            return again;
+        }
         p.at(take.label + ": checking for streaming", 98);
+        r.streaming = Streaming.check(master);
+        r.notes.add("Streaming check: " + r.streaming.verdict());
+        r.seconds = (System.nanoTime() - t0) / 1e9;
+        return r;
+    }
+
+    /** v0.9.1: the most loudness Preserve gives up to avoid limiting, and the true-peak margin left for rounding and quantisation. */
+    static final double GAIN_ONLY_SHORT_LU = 1.0, GAIN_ONLY_MARGIN_DB = 0.1;
+
+    /**
+     * v0.9.1 Preserve's first candidate: the untouched source, a DC fix only if there is an offset, then one gain.
+     * Taken when that gain reaches the target under the ceiling (with a margin), or falls short by at most 1 LU:
+     * slightly quieter is preferred to limiting. Returns null when limiting would be needed. In place on a.
+     */
+    static Result gainOnly(Audio a, Recipe take, double askedLufs, long t0) {
+        Result r = new Result();
+        r.take = take; r.askedLufs = askedLufs; r.ceilingDb = ceilingFor(askedLufs);
+        double dcL = 0, dcR = 0;
+        for (int i = 0; i < a.frames(); i++) { dcL += a.l[i]; dcR += a.r[i]; }
+        dcL /= Math.max(1, a.frames()); dcR /= Math.max(1, a.frames());
+        if (Math.max(Math.abs(dcL), Math.abs(dcR)) > 0.001) {
+            for (int i = 0; i < a.frames(); i++) { a.l[i] -= (float) dcL; a.r[i] -= (float) dcR; }
+            r.notes.add(String.format(Locale.US, "Preserve: DC offset removed (left %.4f, right %.4f)", dcL, dcR));
+        }
+        int flat = Distortion.flatPeaks(a);
+        if (flat >= 20) r.notes.add("Preserve: " + flat + " flat-topped peaks are already in the source; left as they are");
+        double lufs = Loudness.measure(a).integrated, tp = Oversample.truePeakDb(a);
+        double gain = askedLufs - lufs, room = r.ceilingDb - GAIN_ONLY_MARGIN_DB - tp;
+        if (gain > room) {
+            if (gain - room > GAIN_ONLY_SHORT_LU) return null;
+            gain = room;
+        }
+        Audio master = a.gained(gain);
+        double check = Oversample.truePeakDb(master);
+        if (check > r.ceilingDb - GAIN_ONLY_MARGIN_DB / 2) master = master.gained(r.ceilingDb - GAIN_ONLY_MARGIN_DB - check);
+        r.master = master;
+        r.stages.add(new Point("Gain only", master));
+        r.after = Listen.to(master);
+        r.notes.add(String.format(Locale.US, "Preserve: gain only, %+.2f dB. No EQ, restoration, compression, colour, clipping, density or limiting. True peak %.2f dBTP (ceiling %.1f, %.1f dB margin)",
+                gain, r.after.truePeakDb, r.ceilingDb, GAIN_ONLY_MARGIN_DB));
+        if (askedLufs - r.after.loudness.integrated > 0.15)
+            r.notes.add(String.format(Locale.US, "Asked for %.1f LUFS, stopped at %.1f: a little quieter instead of limiting", askedLufs, r.after.loudness.integrated));
+        r.verdict = "Gain only: nothing was added that could distort";
         r.streaming = Streaming.check(master);
         r.notes.add("Streaming check: " + r.streaming.verdict());
         r.seconds = (System.nanoTime() - t0) / 1e9;
