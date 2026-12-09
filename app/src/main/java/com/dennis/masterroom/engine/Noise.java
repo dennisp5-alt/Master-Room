@@ -255,18 +255,20 @@ final class Noise {
      * and harmonic partials of the same tone. Tones and hiss below the threshold are left in and reported;
      * treated ones are scaled by the strength.
      */
-    static void judge(Finding f, int rate, double threshold, double strength) {
+    static void judge(Finding f, int rate, double threshold, double strength) { judge(f, null, rate, threshold, strength); }
+
+    static void judge(Finding f, Audio audio, int rate, double threshold, double strength) {
         if (f.treat == null) return;
         int size = (f.treat.length - 1) * 2;
         double hz = (double) rate / size;
         List<Double> keep = new ArrayList<>();
         for (double t : f.tonesHz) {
-            double c = toneConfidence(t, f.tonesHz);
+            double c = audio == null ? toneConfidence(t, f.tonesHz) : confidence(t, f.tonesHz, audio);
             f.toneConfidence.add(c);
             if (c >= threshold) { keep.add(t); continue; }
             int k = (int) Math.round(t / hz);
             for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) { f.treat[k + j] = false; f.maxCut[k + j] = 0; }
-            f.uncertain.add(String.format(Locale.US, "tone at %s (confidence %.2f: %s)", Finding.hz(t), c, why(t, f.tonesHz)));
+            f.uncertain.add(String.format(Locale.US, "tone at %s (confidence %.2f: %s)", Finding.hz(t), c, audio == null ? why(t, f.tonesHz) : evidence(t, f.tonesHz, audio)));
         }
         f.tonesHz.clear(); f.tonesHz.addAll(keep);
         if (f.hiss) {
@@ -278,6 +280,90 @@ final class Noise {
             }
         }
         for (int k = 0; k < f.maxCut.length; k++) f.maxCut[k] = Math.min(f.maxCut[k] * strength, MOST_TONE_DB * 1.25);
+    }
+
+    /** v0.9.1 how a tone behaves over time, measured by a Goertzel filter on 100 ms blocks of the mid signal. */
+    static final class Behaviour {
+        /** Pitch spread (Hz) where the tone dominates; NaN when it never does. */
+        double freqSpreadHz = Double.NaN, followsMusic, quietSpreadDb = Double.NaN;
+        /** In the quietest tenth of the song: the tone's level against everything else there (dB); NaN when unmeasurable. */
+        double gapShareDb = Double.NaN, gapLevelDb = Double.NaN;
+        int blocks;
+        /** Present in the gaps (it carries on when the music stops), absent (it stops with the music), or neither. */
+        boolean presentInGaps() { return !Double.isNaN(gapShareDb) && gapShareDb >= -10 && gapLevelDb > -100; }
+        boolean absentInGaps() { return !Double.isNaN(gapShareDb) && (gapShareDb < -25 || gapLevelDb < -110); }
+    }
+
+    static Behaviour behaviour(double f, Audio a) {
+        int n = Math.max(1, a.rate / 10), blocks = a.frames() / n;
+        Behaviour b = new Behaviour(); b.blocks = blocks;
+        if (blocks < 8) return b;
+        double[] tone = new double[blocks], wide = new double[blocks], phase = new double[blocks];
+        double w = 2 * Math.PI * f / a.rate, cw = 2 * Math.cos(w);
+        for (int k = 0; k < blocks; k++) {
+            double s1 = 0, s2 = 0, e = 0;
+            for (int i = k * n; i < (k + 1) * n; i++) {
+                double x = (a.l[i] + a.r[i]) * 0.5;
+                double s0 = x + cw * s1 - s2; s2 = s1; s1 = s0; e += x * x;
+            }
+            double re = s1 - s2 * Math.cos(w), im = s2 * Math.sin(w);
+            // Sine amplitude^2 / 2 = mean power of the tone: comparable with the block's mean power.
+            tone[k] = 10 * Math.log10(Math.max(1e-30, 2 * (re * re + im * im) / ((double) n * n)));
+            wide[k] = 10 * Math.log10(Math.max(1e-30, e / n));
+            phase[k] = Math.atan2(im, re);
+        }
+        double[] order = wide.clone(); Arrays.sort(order);
+        double quietLine = order[Math.max(0, blocks / 10)];
+        // Pitch spread: phase advance between neighbouring blocks where the tone carries most of the energy.
+        double[] dev = new double[blocks]; int d = 0;
+        for (int k = 1; k < blocks; k++) {
+            if (tone[k] < wide[k] - 6 || tone[k - 1] < wide[k - 1] - 6) continue;
+            double dp = phase[k] - phase[k - 1] - w * n;
+            dp = Math.atan2(Math.sin(dp), Math.cos(dp));
+            dev[d++] = dp / (2 * Math.PI) * 10; // Hz, blocks are 0.1 s apart
+        }
+        if (d >= 4) b.freqSpreadHz = spread(dev, d);
+        b.followsMusic = correlation(tone, wide, blocks);
+        double share = 0, level = 0, qMin = Double.MAX_VALUE, qMax = -Double.MAX_VALUE; int q = 0;
+        for (int k = 0; k < blocks; k++) if (wide[k] <= quietLine) { share += tone[k] - wide[k]; level += tone[k]; qMin = Math.min(qMin, tone[k]); qMax = Math.max(qMax, tone[k]); q++; }
+        if (q >= 2) { b.gapShareDb = share / q; b.gapLevelDb = level / q; b.quietSpreadDb = qMax - qMin; }
+        return b;
+    }
+
+    private static double spread(double[] x, int n) { double m = 0, v = 0; for (int i = 0; i < n; i++) m += x[i]; m /= n; for (int i = 0; i < n; i++) v += (x[i] - m) * (x[i] - m); return Math.sqrt(v / n); }
+
+    private static double correlation(double[] a, double[] b, int n) {
+        double ma = 0, mb = 0; for (int i = 0; i < n; i++) { ma += a[i]; mb += b[i]; } ma /= n; mb /= n;
+        double sab = 0, saa = 0, sbb = 0;
+        for (int i = 0; i < n; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) * (a[i] - ma); sbb += (b[i] - mb) * (b[i] - mb); }
+        return saa <= 0 || sbb <= 0 ? 0 : sab / Math.sqrt(saa * sbb);
+    }
+
+    /**
+     * v0.9.1 confidence that a tone is interference, from frequency AND behaviour. Frequency coincidence (a mains
+     * harmonic, a musical note) only nudges it; what decides is how the tone behaves: interference keeps a fixed
+     * pitch, ignores the music and stays in the gaps; a played note wavers in pitch, follows the music and stops.
+     */
+    static double confidence(double t, List<Double> all, Audio a) {
+        double c = 0.5;
+        if (mains(t)) c += 0.15;
+        if (t >= WHINE_FROM_HZ) c += 0.10;
+        if (!mains(t) && t < 2000 && cents(t) <= 15) c -= 0.10;
+        if (!mains(t) && t < 2000) for (double o : all) if (Math.abs(o / t - Math.rint(o / t)) < 0.01 && Math.rint(o / t) >= 2) { c -= 0.05; break; }
+        Behaviour b = behaviour(t, a);
+        if (b.presentInGaps()) c += 0.25; else if (b.absentInGaps()) c -= 0.30;
+        if (!Double.isNaN(b.freqSpreadHz)) c += b.freqSpreadHz < 0.15 ? 0.15 : b.freqSpreadHz > 0.5 ? -0.25 : 0;
+        if (b.presentInGaps() && !Double.isNaN(b.quietSpreadDb)) c += b.quietSpreadDb < 3 ? 0.10 : b.quietSpreadDb > 8 ? -0.10 : 0;
+        return Math.max(0, Math.min(1, c));
+    }
+
+    static String evidence(double t, List<Double> all, Audio a) {
+        Behaviour b = behaviour(t, a);
+        return String.format(Locale.US, "%s, pitch spread %s, follows the music %.2f%s%s",
+                b.presentInGaps() ? "carries on when the music stops" : b.absentInGaps() ? "stops when the music stops" : "no clear gaps to judge by",
+                Double.isNaN(b.freqSpreadHz) ? "unmeasured" : String.format(Locale.US, "%.2f Hz", b.freqSpreadHz), b.followsMusic,
+                mains(t) ? ", at a mains frequency" : "",
+                !mains(t) && t < 2000 && cents(t) <= 15 ? String.format(Locale.US, ", %.0f cents from a musical note", cents(t)) : "");
     }
 
     static double toneConfidence(double t, List<Double> all) {

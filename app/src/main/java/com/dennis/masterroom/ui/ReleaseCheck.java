@@ -24,6 +24,8 @@ final class ReleaseCheck {
         String verdict;
         Streaming.Report quick;
         boolean fullCodec = true;
+        /** v0.9.1: the take's measured protection outcome; empty when it was not protected. */
+        String protection = "";
         final List<String> provenance = new ArrayList<>();
     }
 
@@ -51,6 +53,7 @@ final class ReleaseCheck {
             try { tr = Translation.check(master); } catch (OutOfMemoryError e) { tr = null; }
         }
         ReleaseReport rep = ReleaseReport.forFiles(c.asked, c.ceiling, c.verdict, c.quick, exports, full, tr, null, c.provenance);
+        rep.protection(c.protection);
         if (!c.fullCodec) rep.note("Codec check, full track", "switched off in Settings (the 12-second check still ran)");
         return rep;
     }

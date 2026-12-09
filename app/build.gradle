@@ -11,8 +11,8 @@ android {
         applicationId 'com.dennis.masterroom.trial'
         minSdk 29
         targetSdk 34
-        versionCode 27
-        versionName '0.9.1-review-corrections-trial'
+        versionCode 28
+        versionName '0.9.1-final-review-trial'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

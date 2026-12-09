@@ -144,8 +144,6 @@ public final class V09Checks {
         System.out.println(gr.text());
         for (File f : dir.listFiles()) f.delete(); dir.delete();
         s.release();
-        V091Checks.run();
-        failures += V091Checks.failures;
         System.out.println(failures == 0 ? "ALL V0.9 CHECKS PASSED" : failures + " V0.9 CHECK(S) FAILED");
         if (failures > 0) System.exit(1);
     }

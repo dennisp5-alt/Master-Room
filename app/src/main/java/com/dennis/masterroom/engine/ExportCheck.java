@@ -28,7 +28,11 @@ public final class ExportCheck {
         /** The phone ran out of memory reopening the file: the check is NOT TESTED, not failed. */
         public boolean memoryShort;
         public final List<String> problems = new ArrayList<>();
-        public boolean ok() { return opened && integrityOk && problems.isEmpty() && pcmDifferences <= 0; }
+        /** v0.9.1: the file container and its integrity fields are sound (independent of the PCM comparison). */
+        public boolean integrityPassed() { return opened && integrityOk && problems.isEmpty(); }
+        /** PASS needs the PCM to have been compared and found identical; a missing reference is never a pass. */
+        public boolean pcmCompared() { return pcmDifferences >= 0; }
+        public boolean ok() { return integrityPassed() && pcmDifferences == 0; }
         public String describe() {
             if (!opened) return file + ": could not be reopened (" + String.join("; ", problems) + ")";
             return String.format(Locale.US, "%s: %s %d-bit %d Hz %d ch, %s (%d frames), %.2f LUFS, %.2f dBTP, PCM %s, integrity %s, SHA-256 %s%s",

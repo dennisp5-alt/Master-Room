@@ -93,12 +93,18 @@ public final class ReleaseReport {
         ReleaseReport rep = new ReleaseReport();
         // Exported files, reopened.
         if (exports == null || exports.isEmpty()) rep.add("Exported files", Status.NOT_TESTED, "no exported file was reopened");
-        else for (ExportCheck.Result e : exports) rep.add("Exported file " + e.file, e.memoryShort ? Status.NOT_TESTED : e.ok() ? Status.PASS : Status.FAIL, e.describe());
+        else for (ExportCheck.Result e : exports) {
+            rep.add("Exported file " + e.file, e.memoryShort ? Status.NOT_TESTED : e.integrityPassed() ? Status.PASS : Status.FAIL, e.describe());
+            // v0.9.1: PCM equivalence is its own line; without a reference it is NOT TESTED, never PASS.
+            rep.add("Exported file " + e.file + ", PCM against the master", !e.opened || e.memoryShort || !e.pcmCompared() ? Status.NOT_TESTED : e.pcmDifferences == 0 ? Status.PASS : Status.FAIL,
+                    !e.pcmCompared() ? "no reference master to compare with" : e.pcmDifferences == 0 ? "every sample identical" : e.pcmDifferences + " samples differ");
+        }
         // Loudness and true peak, from the reopened file where there is one.
         ExportCheck.Result first = exports == null ? null : exports.stream().filter(e -> e.opened).findFirst().orElse(null);
         if (r == null) rep.add("Loudness target", Status.NOT_TESTED, "no master");
-        else rep.targetLines(r.askedLufs, r.ceilingDb, first, r.after.loudness.integrated, r.after.truePeakDb, r.verdict, r.streaming);
+        else { rep.targetLines(r.askedLufs, r.ceilingDb, first, r.after.loudness.integrated, r.after.truePeakDb, r.verdict, r.streaming); rep.protection(r.protection); }
         rep.add("Codec check, full track", codecStatus(full), codecDetail(full));
+        rep.unavailableLines(full);
         if (translation == null) rep.add("Playback translation", Status.NOT_TESTED, "not run");
         else if ("silent".equals(translation.content)) rep.add("Playback translation", Status.NOT_TESTED, "the master is silent");
         else {
@@ -141,6 +147,24 @@ public final class ReleaseReport {
         String d = verdict == null || verdict.isEmpty() ? null : verdict;
         add("Distortion check", d == null ? Status.NOT_TESTED : d.contains("may be audible") ? Status.WARNING : Status.PASS, d == null ? "not available" : d);
         add("Codec check, loudest 12 s", codecStatus(quick), codecDetail(quick));
+        unavailableLines(quick);
+    }
+
+    /** v0.9.1: a codec this device lacks is its own NOT TESTED line, so it is never read as verified. */
+    void unavailableLines(Streaming.Report q) {
+        if (q == null) return;
+        for (String u : q.unavailable) {
+            String check = "Codec " + u.replaceFirst(" \\(.*", "");
+            boolean seen = false;
+            for (Line l : lines) if (l.check.equals(check)) seen = true;
+            if (!seen) add(check, Status.NOT_TESTED, u + ": not verified");
+        }
+    }
+
+    /** v0.9.1: the already-mastered protection outcome for the saved take (null when the take was not protected). */
+    public void protection(String note) {
+        if (note == null || note.isEmpty()) return;
+        add("Already-mastered protection", note.startsWith("Protection verified") ? Status.PASS : Status.WARNING, note);
     }
 
     /** For the phone's save: what is known about the chosen take, plus the files as written. */

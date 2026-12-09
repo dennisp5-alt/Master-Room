@@ -91,6 +91,7 @@ public final class MainActivity extends Activity {
         /** v0.9, this run only (not saved with the session): for the release report. NaN when restored. */
         double asked = Double.NaN, ceiling = -1;
         Streaming.Report quick;
+        String protection = "";
         /** Highest sample (dBFS), which Spotify's Loud limiter works on; NaN for takes restored from older sessions. */
         double peak = Double.NaN;
         Item(String name, Listen l, float[] bars, File[] files) {
@@ -180,6 +181,8 @@ public final class MainActivity extends Activity {
     private static boolean preserveOn, protectOn;
     /** v0.9.1: manual protection override, full-track codec check, restoration strength. */
     private static boolean forceProtectOn, fullCodecOn = true;
+    /** v0.9.1 take selection: which default takes to render (all on by default, as before). */
+    private static final java.util.Set<String> takesOff = new java.util.HashSet<>();
     private static Engineer.Restoration restorationNow = Engineer.Restoration.LEGACY;
     /** The settings behind the newest takes, and the song they came from. */
     private static String roundLabel = "", masteredSong;
@@ -225,6 +228,8 @@ public final class MainActivity extends Activity {
         protectOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("protectMastered", false);
         forceProtectOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("forceProtect", false);
         fullCodecOn = getSharedPreferences("choices", MODE_PRIVATE).getBoolean("fullCodec", true);
+        takesOff.clear();
+        takesOff.addAll(getSharedPreferences("choices", MODE_PRIVATE).getStringSet("takesOff", java.util.Collections.emptySet()));
         try { restorationNow = Engineer.Restoration.valueOf(getSharedPreferences("choices", MODE_PRIVATE).getString("restoration", "LEGACY")); }
         catch (IllegalArgumentException e) { restorationNow = Engineer.Restoration.LEGACY; }
         SharedPreferences choices = getSharedPreferences("choices", MODE_PRIVATE);
@@ -844,7 +849,11 @@ public final class MainActivity extends Activity {
         tone.addView(parts.segment("Commercial", commercial, Look.strong, v -> setChoice("commercial", true)));
         clean.addView(parts.segment("Clean-up on", cleanUpOn, Look.strong, v -> setChoice("cleanUp", true)));
         clean.addView(parts.segment("Clean-up off", !cleanUpOn, Look.strong, v -> setChoice("cleanUp", false)));
-        LinearLayout keep = parts.row(), protect = parts.row(), restore = parts.row(), checks = parts.row();
+        LinearLayout keep = parts.row(), protect = parts.row(), restore = parts.row(), checks = parts.row(), which = parts.row();
+        for (String t : new String[]{"Clean", "Warm", "Punch", "Yours"}) {
+            final String name = t;
+            which.addView(parts.segment((takesOff.contains(t) ? "No " : "") + t, !takesOff.contains(t), Look.strong, v -> toggleTake(name)));
+        }
         keep.addView(parts.segment("Preserve take off", !preserveOn, Look.strong, v -> setChoice("preserveTake", false)));
         keep.addView(parts.segment("Preserve take on", preserveOn, Look.strong, v -> setChoice("preserveTake", true)));
         boolean auto = protectOn && !forceProtectOn;
@@ -859,6 +868,7 @@ public final class MainActivity extends Activity {
         strengthRow.addView(clean, Parts.line(Look.dp(48), 6));
         strengthRow.addView(keep, Parts.line(Look.dp(48), 6));
         strengthRow.addView(protect, Parts.line(Look.dp(48), 6));
+        strengthRow.addView(which, Parts.line(Look.dp(48), 6));
         strengthRow.addView(restore, Parts.line(Look.dp(48), 6));
         strengthRow.addView(checks, Parts.line(Look.dp(48), 6));
     }
@@ -894,6 +904,18 @@ public final class MainActivity extends Activity {
         else if (key.equals("fullCodec")) fullCodecOn = on;
         else cleanUpOn = on;
         getSharedPreferences("choices", MODE_PRIVATE).edit().putBoolean(key, on).apply();
+        drawStrength();
+    }
+
+    /** v0.9.1: render only the takes wanted. At least one take (or Preserve) always stays on. */
+    private void toggleTake(String t) {
+        java.util.Set<String> next = new java.util.HashSet<>(takesOff);
+        if (!next.remove(t)) next.add(t);
+        int left = 0;
+        for (String x : new String[]{"Clean", "Warm", "Punch"}) if (!next.contains(x)) left++;
+        if (left == 0 && !preserveOn) { Toast.makeText(this, "Keep at least one of Clean, Warm and Punch, or switch Preserve on", Toast.LENGTH_SHORT).show(); return; }
+        takesOff.clear(); takesOff.addAll(next);
+        getSharedPreferences("choices", MODE_PRIVATE).edit().putStringSet("takesOff", new java.util.HashSet<>(next)).apply();
         drawStrength();
     }
 
@@ -2439,10 +2461,11 @@ public final class MainActivity extends Activity {
                 File sourceFile = new File(dir, "source.wav");
                 Wav.write(sourceFile, in, 24);
                 List<Engineer.Recipe> recipes = new ArrayList<>();
-                for (Engineer.Take take : Engineer.Take.values()) recipes.add(take.recipe());
-                Engineer.Recipe mine = Taste.yours(log, styleName);
+                for (Engineer.Take take : Engineer.Take.values()) if (!takesOff.contains(take.label)) recipes.add(take.recipe());
+                Engineer.Recipe mine = takesOff.contains("Yours") ? null : Taste.yours(log, styleName);
                 if (mine != null) recipes.add(mine);
                 if (preserveOn) recipes.add(Engineer.preserve());
+                if (recipes.isEmpty()) recipes.add(Engineer.Take.CLEAN.recipe()); // every take switched off: Clean, rather than nothing
                 final int[] takeIndex = {-1};
                 final int takeCount = recipes.size();
                 final long[] lastNote = {0};
@@ -2509,7 +2532,7 @@ public final class MainActivity extends Activity {
                     done.report = r.distortion;
                     done.verdict = r.verdict;
                     done.streaming = Streaming.describe(r.streaming, r.after.truePeakDb);
-                    done.asked = asked; done.ceiling = r.ceilingDb; done.quick = r.streaming;
+                    done.asked = asked; done.ceiling = r.ceilingDb; done.quick = r.streaming; done.protection = r.protection;
                     made.add(done);
                 }
                 session.release();
@@ -2688,6 +2711,7 @@ public final class MainActivity extends Activity {
                 check.asked = chosen.asked; check.ceiling = chosen.ceiling; check.verdict = chosen.verdict; check.quick = chosen.quick;
                 check.provenance.add("Take saved: " + chosen.name + (chosen.earlier ? " (from an earlier round)" : ""));
                 check.fullCodec = fullCodecOn;
+                check.protection = chosen.protection == null ? "" : chosen.protection;
                 RenderService.update(app, "Saving " + chosen.name + ": verifying the release", -1);
                 final String verified = ExportPackage.publish(export, chosen.files[0], sessionDir, base,
                         info, report, selectedFormat, check);

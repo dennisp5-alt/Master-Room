@@ -252,6 +252,8 @@ public final class Engineer {
         public double seconds;
         public Distortion.Report distortion;
         public String verdict = "";
+        /** v0.9.1: the measured protection outcome for a protected take ("Protection verified…", "Protection limits exceeded…" or "STILL EXCEEDED…"); empty otherwise. */
+        public String protection = "";
         public Streaming.Report streaming;
     }
 
@@ -319,7 +321,7 @@ public final class Engineer {
         Noise.Finding noise = Noise.find(clean);
         Restoration mode = options.cleanUp ? options.restoration : Restoration.OFF;
         if (mode.adaptive()) s.notes.add("Restoration: " + mode.words);
-        if (mode.adaptive() && noise.found()) Noise.judge(noise, clean.rate, mode.threshold(), mode.strength());
+        if (mode.adaptive() && noise.found()) Noise.judge(noise, clean, clean.rate, mode.threshold(), mode.strength());
         if (noise.found() && options.cleanUp && !s.protect && mode != Restoration.OFF) {
             Noise.apply(clean, noise);
             s.noise = noise.describe() + String.format(Locale.US, ". Eased by up to %.0f dB in quiet moments", noise.most);
@@ -548,7 +550,15 @@ public final class Engineer {
         p.at(take.label + ": checking the master", 96);
         r.after = Listen.to(master);
         if (take.preserve) r.notes.add("Preserve: no rides, bus compression, colour, clipping or density; level from the true-peak limiter only");
-        else if (take.protectedTake) { r.notes.add("Already-mastered protection: " + take.settings()); r.notes.add(Mastered.verify(r)); }
+        else if (take.protectedTake) {
+            r.notes.add("Already-mastered protection: " + take.settings());
+            r.protection = Mastered.verify(r);
+            if (take.about.endsWith("second, lighter pass") && !Mastered.exceeded(r).isEmpty()) {
+                r.protection = "STILL EXCEEDED after the lighter second pass: " + r.protection + ". Listen before using this take; Preserve may suit this song better";
+                r.verdict = (r.verdict == null || r.verdict.isEmpty() ? "" : r.verdict + ". ") + "Protection limits still exceeded";
+            }
+            r.notes.add(r.protection);
+        }
         r.notes.add(String.format(Locale.US, "Rides: up %.1f, down %.1f dB. Bus compressor: %.1f dB average, %.1f dB most", r.rideUpDb, r.rideDownDb, r.compressMeanDb, r.compressMaxDb));
         r.notes.add(String.format(Locale.US, "Clipper: %.1f dB on %.2f%% of the song. Limiter: %.2f dB average, %.1f dB most, over 1 dB %.1f%%, over 3 dB %.1f%%",
                 r.clipMaxDb, r.clippedPercent, r.limiterMeanDb, r.limiterMaxDb, r.over1Percent, r.over3Percent));

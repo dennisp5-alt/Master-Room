@@ -11,6 +11,73 @@ final class V091Checks {
     static void ok(boolean c, String what) { System.out.println((c ? "PASS " : "FAIL ") + what); if (!c) failures++; }
     static final Engineer.Progress Q = (s, p) -> {};
 
+    public static void main(String[] args) throws Exception {
+        run();
+        System.out.println(failures == 0 ? "ALL V0.9.1 CHECKS PASSED" : failures + " V0.9.1 CHECK(S) FAILED");
+        if (failures > 0) System.exit(1);
+    }
+
+    /** A bowed note: vibrato (5.5 Hz, ±0.3 %), phrases that start and stop, three partials. */
+    static Audio bowedNote(double f, int seconds, int rate) {
+        int n = seconds * rate; float[] x = new float[n]; double ph = 0;
+        for (int i = 0; i < n; i++) {
+            double t = (double) i / rate, phrase = t % 4.0, env = phrase < 3.0 ? Math.min(1, phrase / 0.15) * Math.min(1, (3.0 - phrase) / 0.3) : 0;
+            ph += 2 * Math.PI * f * (1 + 0.003 * Math.sin(2 * Math.PI * 5.5 * t)) / rate;
+            x[i] = (float) (env * 0.12 * (Math.sin(ph) + 0.5 * Math.sin(2 * ph) + 0.3 * Math.sin(3 * ph)));
+        }
+        return new Audio(x, x.clone(), rate);
+    }
+
+    /** Music (a song) with a fixed electrical tone running under all of it, gaps included. */
+    static Audio withSteadyTone(Audio music, double f, double db) {
+        Audio a = music.copy(); double g = Math.pow(10, db / 20);
+        for (int i = 0; i < a.frames(); i++) { float v = (float) (g * Math.sin(2 * Math.PI * f * i / a.rate)); a.l[i] += v; a.r[i] += v; }
+        return a;
+    }
+
+    /** Music with gaps: the song with two seconds of silence every eight. */
+    static Audio withGaps(Audio song) {
+        Audio a = song.copy();
+        for (int i = 0; i < a.frames(); i++) if ((i / a.rate) % 8 >= 6) { a.l[i] = 0; a.r[i] = 0; }
+        return a;
+    }
+
+    /** A plucked string (Karplus-Strong) every half second: an acoustic instrument with bright transients. */
+    static Audio plucks(int seconds, int rate) {
+        int n = seconds * rate; float[] x = new float[n]; java.util.Random r = new java.util.Random(9);
+        double[] notes = {196.0, 246.94, 293.66, 392.0};
+        for (int s = 0, k = 0; s + rate / 2 < n; s += rate / 2, k++) {
+            int p = (int) (rate / notes[k % 4]); double[] buf = new double[p];
+            for (int i = 0; i < p; i++) buf[i] = r.nextDouble() * 2 - 1;
+            for (int i = 0; i < rate / 2 && s + i < n; i++) { int j = i % p; double v = buf[j]; buf[j] = 0.996 * 0.5 * (v + buf[(j + 1) % p]); x[s + i] += (float) (0.3 * v); }
+        }
+        return new Audio(x, x.clone(), rate);
+    }
+
+    /** Cymbal strikes: bright noise with a 1.2 s exponential decay, every 3 seconds. */
+    static Audio cymbals(int seconds, int rate) {
+        int n = seconds * rate; float[] x = new float[n]; java.util.Random r = new java.util.Random(4); double hp = 0, last = 0;
+        for (int i = 0; i < n; i++) {
+            double t = (i % (3 * rate)) / (double) rate, w = r.nextGaussian();
+            hp = 0.85 * (hp + w - last); last = w; // simple high-pass: cymbal energy sits high
+            x[i] = (float) (0.25 * hp * Math.exp(-t / 1.2));
+        }
+        return new Audio(x, x.clone(), rate);
+    }
+
+    /** Level above 6 kHz in the last second of each cymbal decay (dB, relative to the overall level, so EQ gain is set aside). */
+    static double hfTail(Audio a) { return band(a, 6000, (i, rate) -> (i % (3 * rate)) >= 2 * rate) - Loudness.measure(a).integrated; }
+    /** Level above 6 kHz in the first 30 ms after each pluck. */
+    static double hfAttack(Audio a) { return band(a, 6000, (i, rate) -> (i % (rate / 2)) < rate * 3 / 100) - Loudness.measure(a).integrated; }
+    interface Pick { boolean at(int i, int rate); }
+    static double band(Audio a, double hz, Pick pick) {
+        float[] m = new float[a.frames()]; for (int i = 0; i < m.length; i++) m[i] = (a.l[i] + a.r[i]) * 0.5f;
+        float[] h = Translation.highPass(m, a.rate, hz);
+        double e = 0; long n = 0;
+        for (int i = 0; i < h.length; i++) if (pick.at(i, a.rate)) { e += h[i] * (double) h[i]; n++; }
+        return 10 * Math.log10(Math.max(1e-20, e / Math.max(1, n)));
+    }
+
     static void run() throws Exception {
         Target t = Target.builtIn(Target.Style.values()[0]);
         Audio song = AudioIntegrity.song(48000, 30, 7);
@@ -89,10 +156,38 @@ final class V091Checks {
         Translation.Report to = Translation.check(oneSide);
         ok("FAIL".equals(to.balanceStatus) && to.content.contains("right channel silent"), "Silent right channel: balance FAIL (" + to.describe() + ")");
 
-        // Restoration: musical tone versus interference.
-        ok(Noise.toneConfidence(207.65, Collections.singletonList(207.65)) < 0.35, "207.65 Hz (G#3/Ab3) judged musical: confidence " + Noise.toneConfidence(207.65, Collections.singletonList(207.65)));
-        ok(Noise.toneConfidence(60, Collections.singletonList(60.0)) >= 0.75 && Noise.toneConfidence(150, Collections.singletonList(150.0)) >= 0.75, "60 Hz hum and its 150 Hz harmonic judged interference");
-        ok(Noise.toneConfidence(15734, Collections.singletonList(15734.0)) >= 0.75, "15.7 kHz whine judged interference");
+        // Restoration: musical tone versus interference, decided by behaviour, not frequency alone.
+        Audio gappy = withGaps(AudioIntegrity.song(48000, 40, 3));
+        Audio bowed = bowedNote(207.65, 40, 48000);
+        Audio mixBowed = gappy.copy(); for (int i = 0; i < mixBowed.frames(); i++) { mixBowed.l[i] += bowed.l[i]; mixBowed.r[i] += bowed.r[i]; }
+        double cBowed = Noise.confidence(207.65, Collections.singletonList(207.65), mixBowed);
+        ok(cBowed < Engineer.Restoration.INTENSIVE.threshold(), String.format("Bowed 207.65 Hz note with vibrato judged musical, left alone even when intensive (%.2f; %s)", cBowed, Noise.evidence(207.65, Collections.singletonList(207.65), mixBowed)));
+        Audio buzz207 = withSteadyTone(gappy, 207.0, -50);
+        double cBuzz = Noise.confidence(207.0, Collections.singletonList(207.0), buzz207);
+        ok(cBuzz >= Engineer.Restoration.BALANCED.threshold(), String.format("Steady 207 Hz electrical tone (5 cents from a note) still judged interference by its behaviour (%.2f; %s)", cBuzz, Noise.evidence(207.0, Collections.singletonList(207.0), buzz207)));
+        Audio hum = withSteadyTone(withSteadyTone(gappy, 60, -48), 180, -56);
+        double cHum = Noise.confidence(60, java.util.Arrays.asList(60.0, 180.0), hum);
+        ok(cHum >= Engineer.Restoration.CONSERVATIVE.threshold(), String.format("60 Hz hum with its 180 Hz harmonic judged interference, even conservatively (%.2f)", cHum));
+        Audio bass60 = bowedNote(60.0, 40, 48000);
+        Audio mixBass = gappy.copy(); for (int i = 0; i < mixBass.frames(); i++) { mixBass.l[i] += bass60.l[i]; mixBass.r[i] += bass60.r[i]; }
+        double cBass = Noise.confidence(60.0, Collections.singletonList(60.0), mixBass);
+        ok(cBass < Engineer.Restoration.BALANCED.threshold(), String.format("A played 60 Hz bass note is not called hum just for its frequency (%.2f; %s)", cBass, Noise.evidence(60.0, Collections.singletonList(60.0), mixBass)));
+        Audio whine = withSteadyTone(gappy, 15734, -60);
+        ok(Noise.confidence(15734, Collections.singletonList(15734.0), whine) >= Engineer.Restoration.CONSERVATIVE.threshold(), "15.7 kHz whine judged interference");
+        // Acoustic instruments and cymbal decay through balanced restoration: transients and the decay survive.
+        Audio guitar = plucks(20, 48000), cym = cymbals(21, 48000);
+        Audio both = new Audio(guitar.l.clone(), guitar.r.clone(), 48000);
+        for (int i = 0; i < both.frames(); i++) { both.l[i] += cym.l[i]; both.r[i] += cym.r[i]; }
+        Engineer.Options bal = new Engineer.Options(); bal.restoration = Engineer.Restoration.BALANCED;
+        Engineer.Session sb = Engineer.prepare(both, t, -16, bal, Q);
+        Audio prepared = sb.load();
+        double tailIn = hfTail(both), tailOut = hfTail(prepared), attackIn = hfAttack(both), attackOut = hfAttack(prepared);
+        Engineer.Session sl = Engineer.prepare(both, t, -16, Q);
+        Audio legacyOut = sl.load();
+        double tailLegacy = hfTail(legacyOut);
+        ok(tailOut - tailIn >= -3 && tailOut >= tailLegacy - 0.5, String.format("Cymbal decay kept under balanced restoration: tail %+.1f dB against the source (legacy %+.1f)", tailOut - tailIn, tailLegacy - tailIn));
+        ok(attackOut - attackIn >= -3, String.format("Plucked and struck attacks kept: %+.1f dB against the source", attackOut - attackIn));
+        sb.release(); sl.release();
         for (Engineer.Restoration mode : Engineer.Restoration.values()) {
             Engineer.Options o = new Engineer.Options(); o.restoration = mode;
             Engineer.Session sr = Engineer.prepare(song, t, -14, o, Q);

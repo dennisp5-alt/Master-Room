@@ -39,10 +39,12 @@ public final class Streaming {
         /** Codecs this device does not have (not tried, so neither failed nor passed). */
         public final List<String> unavailable = new ArrayList<>();
         public String verdict() {
-            if (lines.isEmpty()) return "Could not be run on this phone";
+            String missing = unavailable.isEmpty() ? "" : "; not tested (unavailable): " + String.join(", ", unavailable);
+            if (lines.isEmpty()) return (failures.isEmpty() ? "Could not be run on this phone" : "Failed: " + String.join("; ", failures)) + missing;
             StringBuilder b = new StringBuilder();
             for (Line l : lines) b.append(b.length() == 0 ? "" : ", ").append(String.format(Locale.US, "%s %.1f dBTP", l.name, l.truePeakDb));
-            return (safe() ? "Safe after encoding: " : "May clip after encoding: ") + b;
+            String head = safe() ? "Safe after encoding: " : !"COMPLETE".equals(status()) ? "Incomplete, not verified (" + String.join("; ", failures) + "). Measured: " : "May clip after encoding: ";
+            return head + b + missing;
         }
     }
 

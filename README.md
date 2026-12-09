@@ -223,6 +223,17 @@ Checks: `V09Checks` (synthetic), `V09Export` + `tools/verify_export.py` (ffmpeg)
 - **Forensics panel** (Settings → *Inspect source*): the inspector on the current song and its declared tags. It never infers authorship or watermarks.
 - **Report.** Technical file integrity, automated measurements, diagnostics and listening are separate sections. Provenance now states: Master Room does not perform dedicated watermark manipulation. Watermark survival is not verified.
 
+### v0.9.1 final review corrections
+
+- CI runs `V091Checks` as its own required step (gain-only Preserve, mastered confidence and measured protection, codec status, tone judgement, acoustic controls, RIFF, 8-minute files).
+- Export PCM equivalence is a separate report line: NOT TESTED when there is no reference master, never PASS.
+- Codecs this device lacks get their own NOT TESTED line in every report and are never listed as verified; an incomplete codec check says "not verified".
+- A protected take that still exceeds the measured limits after the lighter second pass is marked STILL EXCEEDED in the take report, its verdict and the release report (WARNING).
+- Tone judgement uses behaviour, not frequency alone: whether the tone carries on when the music stops, its pitch spread where it dominates, and its steadiness in the gaps. Frequency (mains, musical note) only nudges. Controls: a bowed 207.65 Hz note with vibrato stays untouched even at Intensive; a steady 207 Hz electrical tone is still caught; 60 Hz hum and a 15.7 kHz whine are caught; a played 60 Hz bass note is not called hum.
+- Acoustic controls: plucked strings and cymbal decays through Balanced restoration keep their top-end attacks and decay within 0.1 dB of the source.
+- Take selection (Settings): Clean, Warm, Punch and Yours can each be left out, so only the wanted masters are rendered.
+- `ListeningKit` (tools/check): for real recordings, renders Source, Preserve and Clean, level-matches them by gain only, names them A/B/C with a separate key, and writes `export-check.csv` for `tools/verify_export.py` (ffmpeg). The phone's comparison player is level-matched too. Real-recording validation and listening are still to be done.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`

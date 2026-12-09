@@ -90,11 +90,17 @@ jobs:
           grep -q DESKTOP_CHECK_PASS desktop-check.txt
       - name: v0.9 checks (Preserve, already-mastered protection, codec status, export reopening, translation, forensics, report)
         run: |
+          set -o pipefail
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.V09Checks | tee v09.txt
           grep -q "ALL V0.9 CHECKS PASSED" v09.txt
           sudo apt-get install -y -qq flac >/dev/null 2>&1 || true
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.V09Export v09-export
           python3 tools/verify_export.py v09-export | tee -a v09.txt
+      - name: v0.9.1 checks (gain-only Preserve, mastered confidence and measured protection, codec status, tone judgement, acoustic controls, RIFF, long files)
+        run: |
+          set -o pipefail
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.V091Checks | tee v091.txt
+          grep -q "ALL V0.9.1 CHECKS PASSED" v091.txt
       - name: Clean, Warm and Punch PCM-identical to v0.8.8
         run: |
           # v0.8.8 = the last commit of fix/master-room-complete-stability before v0.9 (4108c9d).
