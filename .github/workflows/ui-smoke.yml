@@ -76,7 +76,7 @@ jobs:
 
       # Only an APK that passed every emulator run above is offered as a direct download.
       - name: Publish tested trial download
-        if: success() && (github.ref == 'refs/heads/fix/master-room-complete-stability' || github.ref == 'refs/heads/feature/v0.9-professional-output')
+        if: success() && (github.ref == 'refs/heads/fix/master-room-complete-stability' || github.ref == 'refs/heads/feature/v0.9-professional-output' || github.ref == 'refs/heads/feature/v0.9.2-forensics-inspector')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
