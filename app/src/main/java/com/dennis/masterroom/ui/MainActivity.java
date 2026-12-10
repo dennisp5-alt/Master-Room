@@ -932,35 +932,76 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * v0.9.1 optional Audio Forensics Inspector: measures the current song (non-destructive) and the tags its file
-     * declares, and shows the findings. It never infers who or what made the recording, or a watermark.
+     * v0.9.2 Audio Forensics Inspector: measures the current song (read-only, non-destructive) and the tags its file
+     * declares, and shows the findings in expandable sections. It never infers who or what made the recording, or a
+     * watermark, and never feeds the mastering chain. Results are cached per file, so reopening costs nothing.
      */
+    private static final java.util.Map<String, Forensics.Report> inspected = new java.util.LinkedHashMap<String, Forensics.Report>(8, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Forensics.Report> e) { return size() > 6; }
+    };
+    private static String inspectKey(File f, Uri u) { return f != null && f.isFile() ? f.getPath() + "|" + f.length() + "|" + f.lastModified() : String.valueOf(u); }
+
     private void inspectSource() {
         final File src = sessionDir == null ? null : new File(sessionDir, "source.wav");
         final Uri from = songUri;
         if ((src == null || !src.isFile()) && from == null) { Toast.makeText(this, "Open or master a song first", Toast.LENGTH_SHORT).show(); return; }
-        Toast.makeText(this, "Inspecting the source…", Toast.LENGTH_SHORT).show();
+        final String key = inspectKey(src, from);
+        final Forensics.Report cached;
+        synchronized (inspected) { cached = inspected.get(key); }
+        if (cached == null) Toast.makeText(this, "Inspecting the source…", Toast.LENGTH_SHORT).show();
         worker.execute(() -> {
-            String text;
+            Forensics.Report r = cached; String error = null;
             File tags = null;
-            try {
-                Audio a = src != null && src.isFile() ? Wav.read(src) : Decoder.open(app, from, new SourceInfo());
+            if (r == null) try {
+                SourceInfo info = new SourceInfo();
+                boolean fromOriginal = !(src != null && src.isFile());
+                Audio a = fromOriginal ? Decoder.open(app, from, info) : Wav.read(src);
                 if (from != null) tags = copyHead(from);
-                Forensics.Report r = Forensics.inspect(a, tags);
-                text = r.describe();
+                r = Forensics.inspect(a, tags, fromOriginal ? info : null);
+                r.source = "Source";
+                synchronized (inspected) { inspected.put(key, r); }
             } catch (Throwable e) {
-                text = "The inspector could not run: " + (e instanceof OutOfMemoryError ? "not enough memory" : e.getMessage());
+                error = "The inspector could not run: " + (e instanceof OutOfMemoryError ? "not enough memory" : e.getMessage());
             } finally {
                 if (tags != null) tags.delete();
             }
-            final String shown = text;
+            final Forensics.Report shown = r; final String err = error;
             main.post(() -> ui(a -> {
-                android.widget.ScrollView sv = new android.widget.ScrollView(a);
-                TextView tv = new TextView(a);
-                tv.setText(shown); tv.setTextIsSelectable(true); tv.setPadding(Look.dp(16), Look.dp(12), Look.dp(16), Look.dp(12));
-                sv.addView(tv);
-                new android.app.AlertDialog.Builder(a).setTitle("Audio Forensics Inspector").setView(sv).setPositiveButton("Close", null).show();
+                if (shown == null) { new android.app.AlertDialog.Builder(a).setTitle("Audio Forensics Inspector").setMessage(err).setPositiveButton("Close", null).show(); return; }
+                InspectorView.Compare cmp = takeFiles().isEmpty() ? null : into -> compareTakes(shown, into);
+                new android.app.AlertDialog.Builder(a).setTitle("Audio Forensics Inspector").setView(InspectorView.build(a, shown, cmp)).setPositiveButton("Close", null).show();
             }));
+        });
+    }
+
+    /** Clean and Preserve takes of the current round, when they exist (Source vs Clean vs Preserve). */
+    private static java.util.Map<String, File> takeFiles() {
+        java.util.Map<String, File> m = new java.util.LinkedHashMap<>();
+        for (String want : new String[]{"Clean", "Preserve"})
+            for (Item i : items) if (!i.earlier && i.files != null && i.files.length > 0 && i.files[0].isFile() && i.name.startsWith(want)) { m.put(i.name, i.files[0]); break; }
+        return m;
+    }
+
+    private void compareTakes(Forensics.Report source, android.widget.LinearLayout into) {
+        final java.util.Map<String, File> takes = takeFiles();
+        into.addView(InspectorView.text(this, "Measuring the takes…", 13, Look.DIM));
+        worker.execute(() -> {
+            java.util.Map<String, Forensics.Report> all = new java.util.LinkedHashMap<>();
+            all.put("Source", source);
+            String error = null;
+            for (java.util.Map.Entry<String, File> t : takes.entrySet()) {
+                String key = inspectKey(t.getValue(), null);
+                Forensics.Report r; synchronized (inspected) { r = inspected.get(key); }
+                if (r == null) try { r = Forensics.inspect(Wav.read(t.getValue()), null); r.source = t.getKey(); synchronized (inspected) { inspected.put(key, r); } }
+                catch (Throwable e) { error = t.getKey() + ": " + (e instanceof OutOfMemoryError ? "not enough memory" : e.getMessage()); continue; }
+                all.put(t.getKey(), r);
+            }
+            final Forensics.Section sec = Forensics.compare(all); final String err = error;
+            main.post(() -> {
+                into.removeAllViews();
+                into.addView(InspectorView.section(this, sec, true));
+                if (err != null) into.addView(InspectorView.text(this, "Not measured: " + err, 13, Look.DIM));
+            });
         });
     }
 

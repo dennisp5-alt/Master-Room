@@ -3,7 +3,7 @@ name: Master Room trial APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output', 'feature/v0.9.2-forensics-inspector']
   pull_request:
     branches: [main]
 
@@ -101,6 +101,11 @@ jobs:
           set -o pipefail
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.V091Checks | tee v091.txt
           grep -q "ALL V0.9.1 CHECKS PASSED" v091.txt
+      - name: v0.9.2 Forensics Inspector checks (classification controls, read-only guarantee, bounded time)
+        run: |
+          set -o pipefail
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.ForensicsChecks | tee forensics.txt
+          grep -q "ALL FORENSICS CHECKS PASSED" forensics.txt
       - name: Clean, Warm and Punch PCM-identical to v0.8.8
         run: |
           # v0.8.8 = the last commit of fix/master-room-complete-stability before v0.9 (4108c9d).

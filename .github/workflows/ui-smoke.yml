@@ -3,7 +3,7 @@ name: UI smoke test
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output', 'feature/v0.9.2-forensics-inspector']
 
 concurrency:
   group: ui-smoke

@@ -234,6 +234,20 @@ Checks: `V09Checks` (synthetic), `V09Export` + `tools/verify_export.py` (ffmpeg)
 - Take selection (Settings): Clean, Warm, Punch and Yours can each be left out, so only the wanted masters are rendered.
 - `ListeningKit` (tools/check): for real recordings, renders Source, Preserve and Clean, level-matches them by gain only, names them A/B/C with a separate key, and writes `export-check.csv` for `tools/verify_export.py` (ffmpeg). The phone's comparison player is level-matched too. Real-recording validation and listening are still to be done.
 
+### v0.9.2 Audio Forensics Inspector (branch `feature/v0.9.2-forensics-inspector`)
+
+Diagnostic, read-only and non-destructive; not part of the mastering chain. Clean, Warm, Punch, Preserve, restoration, limiting, genre profiles, 4× oversampled true peak and native-rate 24-bit WAV/FLAC delivery are unchanged (CI still checks PCM identity with v0.8.8).
+
+- **Seven expandable sections** (Signal integrity; Frequency and bandwidth; Resonance analysis; Noise analysis; Stereo and phase; Resolution and format; Metadata and provenance). Each finding has its measurement, a plain-English meaning, a level (Information, Caution, Confirmed defect) and a confidence. **Copy full report** and **Compare with takes** (Source vs Clean vs Preserve) are in the panel. Results are cached per file.
+- **Resonances** are judged on independent indicators: harmonic relationships across peaks, a time-frequency comb test (is the peak one partial of a note where it sounds?), co-variation with related peaks, frequency movement (notes, vibrato), persistence across the song's quarters, presence in the quiet gaps, level following the music, Q and local prominence, and mains frequencies. Classes: likely musical harmonic, possible unwanted resonance, persistent narrowband anomaly, inconclusive. No EQ is applied from them.
+- **Noise:** "Quiet-passage RMS level" replaces the old "noise floor" line. A background noise floor is estimated only for a steady broadband background (enough quiet moments, within 6 dB of each other, spectrally flat); otherwise "Insufficient evidence". Digital silence, hiss, hum and whine are reported separately (existing detectors).
+- **Stereo:** correlation, mid/side energy, L/R balance, correlation and mono-sum change in five bands (20–120 Hz, 120–500 Hz, 500 Hz–2 kHz, 2–6 kHz, 6 kHz–Nyquist), low-frequency mono compatibility and width over time. Narrow or mono images are information, not defects.
+- **Bandwidth:** clearly defined cutoff, gradual roll-off, insufficient high-frequency content, content to Nyquist, or uncertain, with confidence; no claim of lossy encoding, AI generation or upsampling.
+- **Resolution:** declared container bit depth, observed quantisation grid (plus missing-code patterns), and an effective resolution only when a noise floor is measurable.
+- **Ultrasonic:** share of energy and absolute RMS above 20 kHz, available band for the sample rate (bandwidth-limited at 44.1 kHz, unavailable below ~41 kHz), persistent versus transient. Information only.
+- **Metadata:** declared tags (including Suno), independently measured facts, and C2PA presence (detected, not verified) kept apart.
+- `ForensicsChecks` (CI gate): the reported 586/744/1324/1770/2355 Hz case (harmonics 4, 5, 9, 12, 16 of D3), steady interference, a fixed resonance, sine, white and pink noise, hum, hiss, mono, phase cancellation, clipping, 16/24-bit WAV, dither, 16-bit in a 24-bit container, upsampling, resampling, ultrasonic tone, FLAC tags, C2PA chunk, read-only guarantee and bounded time.
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`
