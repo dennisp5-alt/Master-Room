@@ -41,6 +41,8 @@ final class InspectorView {
         boolean first = true;
         for (Forensics.Section s : r.sections) { col.addView(section(c, s, first || s.worst() != Forensics.Level.INFO)); first = false; }
         col.addView(compareBox);
+        TextView limits = text(c, Forensics.LIMITS, 12, Look.DIM); limits.setPadding(0, Look.dp(14), 0, 0);
+        col.addView(limits);
         return sv;
     }
 

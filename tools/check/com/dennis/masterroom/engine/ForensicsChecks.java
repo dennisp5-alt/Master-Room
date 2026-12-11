@@ -153,8 +153,8 @@ public final class ForensicsChecks {
 
         // 9. Clipped versus unclipped.
         Audio clip = EngineChecks.sine(220, 6, 10, SR, 0); for (int i = 0; i < clip.frames(); i++) { clip.l[i] = Math.max(-1f, Math.min(1f, clip.l[i])); clip.r[i] = clip.l[i]; }
-        ok(item(Forensics.inspect(clip, null), "Clipping").level == Forensics.Level.DEFECT, "Hard-clipped audio: confirmed defect");
-        ok(item(Forensics.inspect(EngineChecks.sine(220, -3, 10, SR, 0), null), "Clipping").level == Forensics.Level.INFO, "Unclipped sine: no clipping");
+        ok(item(Forensics.inspect(clip, null), "Full-scale clipping").level == Forensics.Level.DEFECT, "Hard-clipped audio: confirmed defect");
+        ok(item(Forensics.inspect(EngineChecks.sine(220, -3, 10, SR, 0), null), "Full-scale clipping").level == Forensics.Level.INFO, "Unclipped sine: no clipping");
 
         // 10. 16-bit and 24-bit WAV, dither, and 16-bit audio padded into a 24-bit container.
         Audio src = music(SR, 20, 13, new double[]{}, false);
@@ -175,7 +175,7 @@ public final class ForensicsChecks {
         Audio up = Resample.to(cd, 96000);
         Forensics.Report ru = Forensics.inspect(up, null);
         ok(ru.cutoffKind.startsWith("Clearly") && Math.abs(ru.cutoffHz - 22050) < 1500, "Upsampled 44.1 → 96 kHz: clear cutoff near 22 kHz (" + ru.cutoffKind + " " + ru.cutoffHz + ")");
-        ok(item(ru, "Bandwidth").meaning.contains("does not prove"), "Cutoff wording makes no claim of lossy encoding, AI generation or upsampling");
+        ok(item(ru, "Musical bandwidth").meaning.contains("does not prove"), "Cutoff wording makes no claim of lossy encoding, AI generation or upsampling");
         ok(ru.ultrasonicBandwidthHz == 28000, "96 kHz: 28 kHz of ultrasonic bandwidth available");
         Forensics.Report r441 = Forensics.inspect(cd, null);
         ok(r441.ultrasonicKind.contains("bandwidth-limited"), "44.1 kHz: ultrasonic measurement marked bandwidth-limited (" + r441.ultrasonicKind + ")");
@@ -194,13 +194,13 @@ public final class ForensicsChecks {
         Flac.Decoded dinfo = new Flac.Decoded(); Audio fa; try (InputStream in = new FileInputStream(flac)) { fa = Flac.read(in, Long.MAX_VALUE, dinfo); }
         Forensics.Report rf = Forensics.inspect(fa, flac);
         ok(!rf.metadata.isEmpty() && rf.suno && item(rf, "Declared metadata").label.contains("not verified"), "FLAC: declared tags read and labelled as declared, Suno metadata noted");
-        ok(item(rf, "Cryptographic provenance").value.equals("none found"), "No C2PA manifest claimed where none exists");
+        ok(rf.c2paState == Forensics.C2pa.NONE && item(rf, "Cryptographic provenance").value.startsWith("No manifest detected"), "FLAC without credentials: no manifest detected (" + rf.c2paDetail + ")");
         File fake = new File(dir, "c2pa.wav"); byte[] wb = java.nio.file.Files.readAllBytes(w16.toPath());
         byte[] chunk = "C2PA\u0008\u0000\u0000\u0000jumbc2pa".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
         byte[] out = new byte[wb.length + chunk.length]; System.arraycopy(wb, 0, out, 0, 36); System.arraycopy(chunk, 0, out, 36, chunk.length); System.arraycopy(wb, 36, out, 36 + chunk.length, wb.length - 36);
         java.nio.file.Files.write(fake.toPath(), out);
         Forensics.Report rcp = new Forensics.Report(); Forensics.readTags(fake, rcp);
-        ok(rcp.c2pa.contains("not verified"), "A C2PA chunk is detected and reported as not verified");
+        ok(rcp.c2paState == Forensics.C2pa.DETECTED, "A C2PA chunk is detected and reported as not verified (" + rcp.c2paDetail + ")");
 
         // 13. Comparison, wording and limits.
         Map<String, Forensics.Report> cmp = new LinkedHashMap<>(); cmp.put("Source", r); cmp.put("Clean", rs); cmp.put("Preserve", rw);
@@ -215,6 +215,65 @@ public final class ForensicsChecks {
         t0 = System.nanoTime(); Forensics.inspect(full, null); long fullMs = (System.nanoTime() - t0) / 1_000_000;
         System.out.println("  40 s song: " + ms + " ms; 4 min song: " + fullMs + " ms (host)");
         ok(fullMs < 20000, "4-minute song inspected in bounded time on the host");
+
+        // 15. Refinements (v0.9.2 review).
+        // 15a. Musical bandwidth vs detectable extent: a 16 kHz wall stays a cutoff under a faint broadband floor.
+        Audio n32 = new Audio(32000 * 20, 32000); Random br = new Random(21);
+        for (int i = 0; i < n32.frames(); i++) { n32.l[i] = (float) (br.nextGaussian() * 0.05); n32.r[i] = (float) (br.nextGaussian() * 0.05); }
+        Audio walled = Resample.to(n32, SR);
+        for (int i = 0; i < walled.frames(); i++) { walled.l[i] += (float) (br.nextGaussian() * 1e-5); walled.r[i] += (float) (br.nextGaussian() * 1e-5); }
+        Forensics.Report rwl = Forensics.inspect(walled, null);
+        ok(rwl.cutoffKind.startsWith("Clearly") && Math.abs(rwl.cutoffHz - 16000) < 800 && rwl.extentHz > 22000,
+                "16 kHz wall under a −100 dBFS floor: musical bandwidth " + rwl.cutoffHz + " Hz (" + rwl.cutoffKind + "), detectable extent " + rwl.extentHz + " Hz");
+        Audio u96 = Resample.to(cd, 96000); addSine(u96, 30000, -110, true);
+        Forensics.Report ru96 = Forensics.inspect(u96, null);
+        ok(ru96.cutoffKind.startsWith("Clearly") && Math.abs(ru96.cutoffHz - 22050) < 1500, "A very low ultrasonic tone does not cancel the 22 kHz cutoff (" + ru96.cutoffKind + " " + ru96.cutoffHz + ")");
+        // 15b. Declared bit depth from the original header, without the decoder's help.
+        Forensics.Report hdr24 = Forensics.inspect(a24, w24), hdr16 = Forensics.inspect(a16, w16), hdrF = Forensics.inspect(fa, flac);
+        ok(hdr24.declaredBits == 24 && hdr24.declaredFrom.equals("WAV header") && hdr24.declaredRate == SR, "WAV header: 24-bit, 48 kHz declared");
+        ok(hdr16.declaredBits == 16 && hdrF.declaredBits == 24 && hdrF.declaredFrom.equals("FLAC STREAMINFO"), "WAV 16-bit and FLAC STREAMINFO 24-bit declared");
+        // 15c. A persistent resonance sitting on a harmonic is not cleared as music with confidence.
+        Audio co = music(SR, 40, 22, new double[]{}, false); Audio bedC = pinkNoise(co.frames(), SR, -34, 23);
+        System.arraycopy(peak(bedC.l, SR, 587.3, 10, 16), 0, bedC.l, 0, co.frames()); System.arraycopy(peak(bedC.r, SR, 587.3, 10, 16), 0, bedC.r, 0, co.frames());
+        for (int i = 0; i < co.frames(); i++) { co.l[i] += bedC.l[i]; co.r[i] += bedC.r[i]; }
+        Forensics.Resonance cx = near(Forensics.inspect(co, null), 587.3);
+        if (cx != null) System.out.println("  " + cx.line() + " :: " + String.join("; ", cx.evidence));
+        ok(cx != null && !(cx.kind.equals(Forensics.MUSICAL) && cx.confidence != Forensics.Confidence.LOW), "Resonance on a harmonic (587 Hz = 4 × D3): not a confident 'musical harmonic'");
+        // 15d. Full-scale clipping versus flattened peaks below full scale.
+        Audio hist = EngineChecks.sine(220, 6, 10, SR, 0);
+        for (int i = 0; i < hist.frames(); i++) { float v = Math.max(-1f, Math.min(1f, hist.l[i])) * 0.7f; hist.l[i] = v; hist.r[i] = v; }
+        Forensics.Report rhc = Forensics.inspect(hist, null);
+        ok(item(rhc, "Full-scale clipping").level == Forensics.Level.INFO && item(rhc, "Flattened peaks below full scale") != null
+                && item(rhc, "Flattened peaks below full scale").level == Forensics.Level.CAUTION, "Clipped then turned down: flattened peaks below full scale (caution), not full-scale clipping");
+        // 15e. C2PA: none detected, unsupported inspection, detected but unverified.
+        Forensics.Report c1 = new Forensics.Report(); Forensics.readTags(w24, c1);
+        ok(c1.c2paState == Forensics.C2pa.NONE, "WAV without credentials: no manifest detected");
+        Forensics.Report c2 = new Forensics.Report(); Forensics.readTags(new Forensics.Container(new byte[]{0, 0, 0, 0x20, 'f', 't', 'y', 'p', 'M', '4', 'A', ' '}, null, 12, "x.m4a"), c2);
+        ok(c2.c2paState == Forensics.C2pa.UNSUPPORTED, "M4A: inspection not supported (" + c2.c2paDetail + ")");
+        byte[] w24b = java.nio.file.Files.readAllBytes(w24.toPath());
+        long fakeLen = 64L << 20; byte[] gapHead = Arrays.copyOf(w24b, 4096);
+        long data = 36 + 8; gapHead[40] = 0; // data chunk size enlarged below so the next chunk header falls in the uninspected middle
+        int ds = (int) (fakeLen - 44 - 8 * 1024 * 1024); gapHead[40] = (byte) ds; gapHead[41] = (byte) (ds >> 8); gapHead[42] = (byte) (ds >> 16); gapHead[43] = (byte) (ds >> 24);
+        Forensics.Report c3 = new Forensics.Report(); Forensics.readTags(new Forensics.Container(gapHead, new byte[1024], fakeLen, "big.wav"), c3);
+        ok(c3.c2paState == Forensics.C2pa.UNSUPPORTED, "WAV whose later chunks lie outside the inspected bytes: inspection incomplete, not 'none' (" + c3.c2paDetail + ")");
+        byte[] id3 = new byte[200]; System.arraycopy("ID3".getBytes(), 0, id3, 0, 3); id3[3] = 3; id3[9] = 100;
+        byte[] geob = ("GEOB\u0000\u0000\u0000\u0040\u0000\u0000\u0000application/x-c2pa-manifest-store\u0000").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        System.arraycopy(geob, 0, id3, 10, geob.length);
+        Forensics.Report c4 = new Forensics.Report(); Forensics.readTags(new Forensics.Container(id3, null, id3.length, "x.mp3"), c4);
+        ok(c4.c2paState == Forensics.C2pa.DETECTED, "MP3 with a C2PA GEOB frame: manifest detected, not verified");
+        // 15f. The disclaimer appears once.
+        String all = r.describe(); int once = all.indexOf(Forensics.LIMITS);
+        ok(once >= 0 && all.indexOf(Forensics.LIMITS, once + 1) < 0 && r.sections.stream().flatMap(x -> x.items.stream()).noneMatch(i -> i.value.equals(Forensics.LIMITS)), "The limits disclaimer appears once");
+        // 15g. Read-only: rendered masters are identical whether or not the inspector ran, before and after.
+        Engineer.Progress quiet = (st, pr) -> {};
+        Audio songA = AudioIntegrity.song(SR, 12, 5L);
+        String m1 = AudioIntegrity.hash(Engineer.master(Engineer.prepare(new Audio[]{songA.copy()}, Target.builtIn(Target.Style.COUNTRY, false), -14, new Engineer.Options(), quiet), Engineer.Take.CLEAN, -14, quiet).master);
+        String src0 = AudioIntegrity.hash(songA);
+        Forensics.inspect(songA, w24);
+        Engineer.Result again = Engineer.master(Engineer.prepare(new Audio[]{songA.copy()}, Target.builtIn(Target.Style.COUNTRY, false), -14, new Engineer.Options(), quiet), Engineer.Take.CLEAN, -14, quiet);
+        String m2 = AudioIntegrity.hash(again.master);
+        Forensics.inspect(again.master, null);
+        ok(src0.equals(AudioIntegrity.hash(songA)) && m1.equals(m2) && m2.equals(AudioIntegrity.hash(again.master)), "Rendered Clean master identical with and without the inspector; inspected arrays unchanged");
 
         System.out.println(failed == 0 ? "ALL FORENSICS CHECKS PASSED" : failed + " FORENSICS CHECK(S) FAILED");
         if (failed > 0) System.exit(1);

@@ -59,11 +59,20 @@ public final class Forensics {
             return String.format(Locale.US, "%.0f Hz +%.1f dB — %s (%s confidence)", hz, prominenceDb, kind.toLowerCase(Locale.US), confidence.label);
         }
     }
+    /** Content Credentials: what the inspector could establish, never a verification. */
+    public enum C2pa { NONE("No manifest detected"), UNSUPPORTED("Inspection not supported"), DETECTED("Manifest detected, not verified");
+        public final String label; C2pa(String l) { label = l; } }
     public static final String MUSICAL = "Likely musical harmonic", RESONANCE = "Possible unwanted resonance",
             ANOMALY = "Persistent narrowband anomaly", INCONCLUSIVE = "Inconclusive";
 
     public static final class Report {
-        public int rate, flatPeaks, usedBits, declaredBits = -1, sectionsCount;
+        public int rate, flatPeaks, usedBits, declaredBits = -1, declaredRate = -1, sectionsCount;
+        /** Flat-topped runs at full scale (clipping) and at one level below full scale (possible earlier clipping). */
+        public int fullScaleRuns, belowFullScaleRuns; public double flatLevelDb = Double.NaN;
+        public String declaredFormat = "", declaredFrom = "";
+        /** Highest frequency carrying meaningful musical content, and the highest at which any energy is detectable. */
+        public double extentHz, extentBelowMusicDb = Double.NaN;
+        public C2pa c2paState = C2pa.UNSUPPORTED; public String c2paDetail = "the original file was not available to inspect";
         public long nearFullScale, frames;
         public double seconds, peakDb, dcLeft, dcRight;
         /** Quiet-passage RMS: quietest 10 % of 50 ms blocks that are not digital silence. Not a noise floor. */
@@ -76,7 +85,7 @@ public final class Forensics {
         public double correlation, msRatioDb, balanceDb, widthP10, widthP50, widthP90;
         public final double[] bandCorrelation = new double[5], bandMonoDb = new double[5], bandShareDb = new double[5];
         public double effectiveBits = Double.NaN; public String codesNote = "";
-        public boolean mono, suno; public String c2pa = "none found";
+        public boolean mono, suno;
         public final List<Resonance> resonanceFindings = new ArrayList<>();
         /** Compact lines, one per resonance finding ("586 Hz +10.3 dB — likely musical harmonic (high confidence)"). */
         public final List<String> resonances = new ArrayList<>();
@@ -103,15 +112,20 @@ public final class Forensics {
     private Forensics() {}
 
     public static Report inspect(Audio a, File source) { return inspect(a, source, null); }
+    public static Report inspect(Audio a, File source, SourceInfo info) {
+        Container c = null;
+        if (source != null) try { c = Container.of(source); } catch (IOException e) { c = null; }
+        return inspect(a, c, info);
+    }
 
     /**
      * @param source the original file, for its tags; may be null
      * @param info what the decoder found in the container (declared bit depth, codec); may be null
      */
-    public static Report inspect(Audio a, File source, SourceInfo info) {
+    public static Report inspect(Audio a, Container source, SourceInfo info) {
         Report r = new Report();
         r.rate = a.rate; r.frames = a.frames(); r.seconds = a.frames() / (double) a.rate;
-        if (info != null && info.bits > 0) r.declaredBits = info.bits;
+        if (info != null && info.bits > 0) { r.declaredBits = info.bits; r.declaredFrom = "decoder"; r.declaredFormat = info.floating ? "float" : info.codec; }
         integrity(a, r);
         quiet(a, r);
         Stft s = Stft.of(a);
@@ -182,7 +196,13 @@ public final class Forensics {
     // ---- Signal integrity ---------------------------------------------------------------------------------------
 
     private static void integrity(Audio a, Report r) {
-        r.flatPeaks = flatRuns(a.l) + flatRuns(a.r);
+        float top = 0; for (int i = 0; i < a.frames(); i++) top = Math.max(top, Math.max(Math.abs(a.l[i]), Math.abs(a.r[i])));
+        r.fullScaleRuns = flatRuns(a.l, FULL_SCALE, 2f) + flatRuns(a.r, FULL_SCALE, 2f);
+        if (top < FULL_SCALE && top >= 0.1f) {
+            r.belowFullScaleRuns = flatRuns(a.l, top * 0.999f, top * 1.001f) + flatRuns(a.r, top * 0.999f, top * 1.001f);
+            if (r.belowFullScaleRuns > 0) r.flatLevelDb = 20 * Math.log10(top);
+        }
+        r.flatPeaks = r.fullScaleRuns + r.belowFullScaleRuns;
         float near = (float) Math.pow(10, -0.1 / 20), peak = 0;
         double dl = 0, dr = 0;
         for (int i = 0; i < a.frames(); i++) {
@@ -195,16 +215,17 @@ public final class Forensics {
         r.dcLeft = dl / Math.max(1, a.frames()); r.dcRight = dr / Math.max(1, a.frames());
     }
 
+    /** −0.01 dBFS: a sample at or above this is at full scale. */
+    static final float FULL_SCALE = 0.99885f;
     /**
-     * Runs of three or more consecutive samples held at the same value near the channel's peak: the shape clipping and
-     * hard limiting leave. Stricter than {@link Distortion#flatPeaks}, which also counts the rounded top of a pure tone.
+     * Runs of three or more consecutive samples held at one value whose magnitude lies in [lo, hi]: the shape clipping
+     * and hard clippers leave. Stricter than {@link Distortion#flatPeaks}, which also counts the rounded top of a tone.
      */
-    static int flatRuns(float[] x) {
-        float top = 0; for (float v : x) top = Math.max(top, Math.abs(v));
-        if (top < 0.1f) return 0;
-        float near = top * 0.9f; int runs = 0, n = 1;
+    static int flatRuns(float[] x, float lo, float hi) {
+        int runs = 0, n = 1;
         for (int i = 1; i < x.length; i++) {
-            if (Math.abs(x[i]) >= near && Math.abs(x[i] - x[i - 1]) <= 1e-6f) n++;
+            float v = Math.abs(x[i]);
+            if (v >= lo && v <= hi && Math.abs(x[i] - x[i - 1]) <= 1e-6f) n++;
             else { if (n >= 3) runs++; n = 1; }
         }
         return n >= 3 ? runs + 1 : runs;
@@ -265,36 +286,57 @@ public final class Forensics {
         }
         return d;
     }
+    /**
+     * Meaningful musical bandwidth versus the highest detectable energy. A wall (a drop of 25 dB or more within about
+     * 1 kHz, to at least 45 dB below the music) is a cutoff even when faint energy (dither, noise, low-level
+     * ultrasonic content) continues above it: that energy is reported as the detectable extent, separately.
+     */
     private static void cutoff(Stft s, Report r) {
         double width = 250, nyq = r.rate / 2.0; int nb = (int) (nyq / width);
         double[] d = bandsDb(s.ltasL, s.ltasR, s, nb, width);
         double ref = 0; int c = 0; for (int b = (int) (1000 / width); b < (int) (4000 / width) && b < nb; b++) { ref += d[b]; c++; }
         ref = c == 0 ? -300 : ref / c;
-        int edge = -1; for (int b = nb - 1; b >= (int) (2000 / width); b--) if (d[b] > ref - 60) { edge = b; break; }
+        int extent = -1; for (int b = nb - 1; b >= 0; b--) if (d[b] > ref - 100) { extent = b; break; }
+        r.extentHz = extent < 0 ? 0 : Math.min(nyq, (extent + 1) * width);
+        int edge = -1; for (int b = nb - 1; b >= (int) (2000 / width); b--) if (d[b] > ref - 50) { edge = b; break; }
+        // The steepest wall above 8 kHz.
+        int wall = -1; double wallDrop = 0, after = 0;
+        for (int b = (int) (8000 / width); b <= nb - 3; b++) {
+            double x = 0, y = 0; int nx = 0, ny = 0;
+            for (int i = Math.max(0, b - 4); i < b; i++) { x += d[i]; nx++; }
+            for (int i = b + 1; i <= Math.min(nb - 1, b + 4); i++) { y += d[i]; ny++; }
+            x /= nx; y /= ny;
+            if (x - y > wallDrop && x >= ref - 55) { wallDrop = x - y; wall = b; after = y; }
+        }
         double hf = -300; for (int b = (int) (10000 / width); b < nb; b++) hf = Math.max(hf, d[b]);
-        if (edge < 0 || hf < ref - 60) {
-            r.cutoffHz = edge < 0 ? 0 : (edge + 1) * width; r.cutoffKind = "Insufficient high-frequency musical content"; r.cutoffConfidence = Confidence.LOW; return;
+        if (wall >= 0 && wallDrop >= 25 && after <= ref - 45) {
+            r.cutoffHz = wall * width + width / 2; r.cutoffKind = "Clearly defined bandwidth cutoff";
+            double consistent = wallConsistency(s, r.cutoffHz);
+            r.cutoffConfidence = consistent >= 0.7 && wallDrop >= 35 ? Confidence.HIGH : consistent >= 0.4 ? Confidence.MEDIUM : Confidence.LOW;
+        } else if (edge < 0 || hf < ref - 50) {
+            r.cutoffHz = edge < 0 ? 0 : (edge + 1) * width; r.cutoffKind = "Insufficient high-frequency musical content"; r.cutoffConfidence = Confidence.LOW;
+        } else if ((edge + 1) * width >= nyq - 750) {
+            r.cutoffHz = nyq; r.cutoffKind = "Content extends to the Nyquist limit"; r.cutoffConfidence = Confidence.HIGH;
+        } else {
+            r.cutoffHz = (edge + 1) * width;
+            double fall = d[Math.max(0, edge - 16)] - d[edge];
+            if (fall >= 12) { r.cutoffKind = "Gradual high-frequency roll-off"; r.cutoffConfidence = Confidence.MEDIUM; }
+            else { r.cutoffKind = "Uncertain cutoff"; r.cutoffConfidence = Confidence.LOW; }
         }
-        r.cutoffHz = (edge + 1) * width;
-        if (r.cutoffHz >= nyq - 750) { r.cutoffKind = "Content extends to the Nyquist limit"; r.cutoffConfidence = Confidence.HIGH; return; }
-        int lo = Math.max(0, edge - 4), hi = Math.min(nb - 1, edge + 4);
-        double drop = d[lo] - d[hi];                  // over 2 kHz centred on the edge
-        double before = d[Math.max(0, edge - 16)] - d[lo]; // the 3 kHz before it
-        // Per-frame consistency of the edge, for confidence.
-        double[] edges = new double[s.frames]; int n = 0;
+        double above = -300; for (int b = (int) Math.ceil(r.cutoffHz / width) + 2; b < nb; b++) above = Math.max(above, d[b]);
+        r.extentBelowMusicDb = above <= -300 ? Double.NaN : ref - above;
+    }
+    /** Share of signal frames that show the same wall (≥ 20 dB from 1 kHz below to 1 kHz above it). */
+    private static double wallConsistency(Stft s, double hz) {
+        int k = (int) Math.round(hz / s.hz), w = (int) Math.max(2, 1000 / s.hz), yes = 0, n = 0;
+        if (k - w < 1 || k + w >= s.bins) return 0;
+        double loud = pct(sorted(s.frameTotal, s.frames), 0.9);
         for (int j = 0; j < s.frames; j++) {
-            if (s.frameTotal[j] <= 0) continue;
-            double fr = -1; for (int k = (int) Math.min(s.bins - 1, (r.cutoffHz + 3000) / s.hz); k > 2000 / s.hz; k--) {
-                double v = 10 * Math.log10(Math.max(1e-30, s.mid[j][k] * s.norm)); if (v > -110) { fr = k * s.hz; break; } }
-            if (fr > 0) edges[n++] = fr;
+            if (s.frameTotal[j] <= loud * 1e-3) continue; n++;
+            double below = 0, abv = 0; for (int i = 1; i <= w; i++) { below += s.mid[j][k - i]; abv += s.mid[j][k + i]; }
+            if (10 * Math.log10(Math.max(1e-30, below) / Math.max(1e-30, abv)) >= 20) yes++;
         }
-        double[] e = sorted(edges, n), spread = new double[]{pct(e, 0.25), pct(e, 0.75)};
-        boolean consistent = n >= 10 && spread[1] - spread[0] <= 600 && Math.abs(pct(e, 0.5) - r.cutoffHz) <= 1000;
-        if (drop >= 30 && before < 20) {
-            r.cutoffKind = "Clearly defined bandwidth cutoff"; r.cutoffConfidence = consistent ? Confidence.HIGH : Confidence.MEDIUM;
-        } else if (drop < 20 && before >= 8) {
-            r.cutoffKind = "Gradual high-frequency roll-off"; r.cutoffConfidence = Confidence.MEDIUM;
-        } else { r.cutoffKind = "Uncertain cutoff"; r.cutoffConfidence = Confidence.LOW; }
+        return n == 0 ? 0 : yes / (double) n;
     }
 
     // ---- Ultrasonic --------------------------------------------------------------------------------------------
@@ -348,24 +390,29 @@ public final class Forensics {
         boolean[] signal = new boolean[s.frames]; int sig = 0;
         for (int j = 0; j < s.frames; j++) { signal[j] = s.frameTotal[j] > loud * 1e-4; if (signal[j]) sig++; floorDb[j] = 10 * Math.log10(Math.max(1e-30, s.frameMid[j])); }
         double[][] level = new double[out.size()][s.frames];
-        combShare = new double[out.size()];
+        combShare = new double[out.size()]; restPresence = new double[out.size()]; restComb = new double[out.size()];
+        double[] sigTot = new double[s.frames]; int ns = 0; for (int j = 0; j < s.frames; j++) if (signal[j]) sigTot[ns++] = s.frameTotal[j];
+        double quietTop = pct(sorted(sigTot, ns), 0.2);
         for (int c = 0; c < out.size(); c++) {
             Resonance x = out.get(c); int k = (int) Math.round(x.hz / s.hz), present = 0; int[] perQ = new int[4], sigQ = new int[4];
-            List<Double> freqs = new ArrayList<>(); List<Integer> presentFrames = new ArrayList<>();
+            List<Double> freqs = new ArrayList<>(); List<Integer> presentFrames = new ArrayList<>(), quietPresent = new ArrayList<>(); int quiet = 0;
             for (int j = 0; j < s.frames; j++) {
                 float[] m = s.mid[j]; int kk = k; for (int d = -1; d <= 1; d++) if (m[k + d] > m[kk]) kk = k + d;
                 level[c][j] = 10 * Math.log10(Math.max(1e-30, m[kk]));
                 if (!signal[j]) continue;
                 int q = Math.min(3, j * 4 / s.frames); sigQ[q]++;
+                boolean rest = s.frameTotal[j] <= quietTop; if (rest) quiet++;
                 double pr = prominence(m, kk, s.bins);
                 if (!Double.isNaN(pr) && pr >= Math.min(6, x.prominenceDb / 2) && kk > 0 && kk < s.bins - 1 && m[kk] >= m[kk - 1] && m[kk] >= m[kk + 1]) {
-                    present++; perQ[q]++; presentFrames.add(j);
+                    present++; perQ[q]++; presentFrames.add(j); if (rest) quietPresent.add(j);
                     double b1 = Math.log(Math.max(1e-30, m[kk - 1])), b2 = Math.log(Math.max(1e-30, m[kk])), b3 = Math.log(Math.max(1e-30, m[kk + 1])), dd = b1 - 2 * b2 + b3;
                     freqs.add((kk + (dd == 0 ? 0 : Math.max(-0.5, Math.min(0.5, 0.5 * (b1 - b3) / dd)))) * s.hz);
                 }
             }
             x.persistence = sig == 0 ? 0 : present / (double) sig;
             combShare[c] = combShare(s, x.hz, presentFrames);
+            restPresence[c] = quiet == 0 ? 0 : quietPresent.size() / (double) quiet;
+            restComb[c] = combShare(s, x.hz, quietPresent);
             for (int q = 0; q < 4; q++) if (sigQ[q] > 0 && perQ[q] >= 0.25 * sigQ[q]) x.sections++;
             if (freqs.size() >= 5) {
                 double[] cents = new double[freqs.size()]; for (int i = 0; i < cents.length; i++) cents[i] = 1200 * Math.log(freqs.get(i) / x.hz) / Math.log(2);
@@ -377,7 +424,7 @@ public final class Forensics {
         r.resonanceFindings.addAll(out);
         for (Resonance x : out) r.resonances.add(x.line());
     }
-    private static double[] combShare;
+    private static double[] combShare, restPresence, restComb;
     /**
      * Time-frequency harmonic test: in the frames where the peak sounds, is it one partial of a harmonic note? For a
      * fundamental f/n, the spectrum at the multiples k·f0 must stand well above the spectrum half-way between them
@@ -480,12 +527,47 @@ public final class Forensics {
         else if (x.q >= 3 && x.q <= 40) { fixedRes += 0.5; ev.add(String.format(Locale.US, "Q about %.0f", x.q)); }
         else ev.add(String.format(Locale.US, "Q about %.0f", x.q));
         if (Noise.mains(x.hz)) { anomaly += 1; ev.add("at a mains-hum frequency"); }
-        // Decide; confidence from the margin between the leading reading and the next.
-        if (anomaly >= 3 && b.presentInGaps()) { x.kind = ANOMALY; x.confidence = anomaly - musical >= 2 ? Confidence.HIGH : Confidence.MEDIUM; }
-        else if (musical >= 3 && anomaly <= 1.5) { x.kind = MUSICAL; x.confidence = musical - Math.max(anomaly, fixedRes) >= 2 ? Confidence.HIGH : Confidence.MEDIUM; }
-        else if (x.f0 == 0 && fixedRes >= 2 && musical < 2 && !b.presentInGaps()) { x.kind = RESONANCE; x.confidence = fixedRes - musical >= 1.5 && x.prominenceDb >= 8 ? Confidence.MEDIUM : Confidence.LOW; }
-        else if (anomaly >= 3) { x.kind = ANOMALY; x.confidence = Confidence.LOW; }
+        // 6. A fixed resonance can sit on a harmonic: a series member far more persistent than the rest of its series,
+        //    present in every quarter at a fixed frequency, or sounding mostly outside notes, is not cleared as music.
+        boolean coincide = false;
+        if (x.f0 > 0 || (!Double.isNaN(combShare[c]) && combShare[c] >= 0.5)) {
+            // Present in the quietest moments of the song without a harmonic note around it: the peak sounds on its own.
+            boolean alone = restPresence[c] >= 0.5 && !Double.isNaN(restComb[c]) && restComb[c] < 0.3;
+            List<Double> ps = new ArrayList<>(); for (Resonance o : out) if (o != x && x.f0 > 0 && o.f0 == x.f0) ps.add(o.persistence);
+            ps.sort(null); double med = ps.isEmpty() ? x.persistence : ps.get(ps.size() / 2);
+            boolean fixed = Double.isNaN(x.movementCents) || x.movementCents <= 6;
+            boolean outlier = x.persistence - med >= 0.3 && x.sections == 4 && fixed;
+            if (alone || outlier) {
+                coincide = true; musical -= 2; fixedRes += 2;
+                ev.add(alone ? String.format(Locale.US, "it also sounds in %.0f%% of the quietest moments with no harmonic note around it: may be a fixed resonance coinciding with a harmonic", 100 * restPresence[c])
+                        : String.format(Locale.US, "more persistent than the rest of its series (%.0f%% against %.0f%%): may be a fixed resonance coinciding with a harmonic", 100 * x.persistence, 100 * med));
+            }
+        }
+        // Decide. Confidence needs both a clear margin and no indicator pointing the other way.
+        if (anomaly >= 3 && b.presentInGaps()) {
+            x.kind = ANOMALY;
+            int against = (x.f0 > 0 ? 1 : 0) + (!Double.isNaN(x.movementCents) && x.movementCents >= 12 ? 1 : 0) + (!Double.isNaN(b.followsMusic) && b.followsMusic >= 0.5 ? 1 : 0);
+            x.confidence = confidence(anomaly - musical, against);
+        } else if (musical >= 3 && anomaly <= 1.5 && !coincide) {
+            x.kind = MUSICAL;
+            int against = (x.persistence >= 0.8 && x.sections == 4 ? 1 : 0) + (Noise.mains(x.hz) ? 1 : 0)
+                    + (Double.isNaN(combShare[c]) || combShare[c] < 0.5 ? 1 : 0) // a series in the long-term spectrum alone is not enough for high
+                    + (x.hz > 8000 ? 1 : 0); // above 8 kHz, percussion and cymbal peaks make comb evidence weaker
+            x.confidence = confidence(musical - Math.max(anomaly, fixedRes), against);
+        } else if ((x.f0 == 0 || coincide) && fixedRes >= 2 && musical < 2 && !b.presentInGaps()) {
+            x.kind = RESONANCE;
+            int against = (coincide ? 1 : 0) + (x.sections < 4 ? 1 : 0) + (x.prominenceDb < 8 ? 1 : 0);
+            x.confidence = confidence(fixedRes - musical - 0.5, against) == Confidence.HIGH ? Confidence.MEDIUM : confidence(fixedRes - musical - 0.5, against);
+        } else if (anomaly >= 3) { x.kind = ANOMALY; x.confidence = Confidence.LOW; }
         else { x.kind = INCONCLUSIVE; x.confidence = Confidence.LOW; }
+        if (coincide && !x.kind.equals(RESONANCE)) ev.add("a coinciding resonance cannot be ruled out");
+        if (System.getenv("FORENSICS_DEBUG") != null) ev.add(String.format(Locale.US, "[comb %.2f, rest %.2f/%.2f, persistence %.2f, quarters %d]", combShare[c], restPresence[c], restComb[c], x.persistence, x.sections));
+    }
+    /** High needs a margin of 2.5 and nothing against; medium a margin of 1.5 and at most one indicator against. */
+    private static Confidence confidence(double margin, int against) {
+        if (margin >= 2.5 && against == 0) return Confidence.HIGH;
+        if (margin >= 1.5 && against <= 1) return Confidence.MEDIUM;
+        return Confidence.LOW;
     }
 
     // ---- Noise -------------------------------------------------------------------------------------------------
@@ -548,15 +630,21 @@ public final class Forensics {
         r.sections.clear();
         // Signal integrity.
         Section si = new Section("Signal integrity");
-        double perSec = r.flatPeaks / Math.max(1e-9, r.seconds);
-        Level clipL = Level.INFO; String clipM = "No flat-topped runs: no sign of hard clipping.";
-        if (r.flatPeaks > 0) {
-            boolean atFs = r.peakDb >= -0.3;
-            if (atFs && perSec >= 5) { clipL = Level.DEFECT; clipM = "Many flat tops at full scale: the waveform has been clipped."; }
-            else if (perSec >= 1) { clipL = Level.CAUTION; clipM = atFs ? "Flat tops at full scale: likely clipping in places." : "Flat tops below full scale: consistent with hard limiting or clipping before a later gain change."; }
-            else clipM = "A few flat tops: can occur with brickwall limiting; not by itself evidence of clipping.";
+        double fsSec = r.fullScaleRuns / Math.max(1e-9, r.seconds), belowSec = r.belowFullScaleRuns / Math.max(1e-9, r.seconds);
+        Level clipL; String clipM; Confidence clipC = Confidence.HIGH;
+        if (r.fullScaleRuns == 0) { clipL = Level.INFO; clipM = "No flat-topped runs at full scale: no sign of clipping at 0 dBFS."; }
+        else if (fsSec >= 2) { clipL = Level.DEFECT; clipM = "Repeated flat tops at full scale: this file is clipped."; }
+        else if (fsSec >= 0.2) { clipL = Level.CAUTION; clipM = "Some flat tops at full scale: clipping in places."; clipC = Confidence.MEDIUM; }
+        else { clipL = Level.INFO; clipM = "A few flat tops at full scale: too few to call clipping."; clipC = Confidence.MEDIUM; }
+        si.add("Full-scale clipping", String.format(Locale.US, "%d flat-topped runs at 0 dBFS (%.2f per second); %d samples within 0.1 dB of full scale; peak %s dBFS",
+                r.fullScaleRuns, fsSec, r.nearFullScale, f1(r.peakDb)), clipM, clipL, clipC);
+        if (r.belowFullScaleRuns > 0) {
+            boolean many = belowSec >= 0.2;
+            si.add("Flattened peaks below full scale", String.format(Locale.US, "%d flat-topped runs held at %.2f dBFS (%.2f per second)", r.belowFullScaleRuns, r.flatLevelDb, belowSec),
+                    many ? "The peaks are cut flat at one level below 0 dBFS. This can be earlier clipping followed by a gain reduction, or a hard clipper or limiter; it cannot be confirmed as clipping from the file alone."
+                         : "A few flat tops below full scale; not evidence of clipping.",
+                    many ? Level.CAUTION : Level.INFO, many ? Confidence.MEDIUM : Confidence.LOW);
         }
-        si.add("Clipping", String.format(Locale.US, "%d flat-topped runs (%.1f per second); %d samples within 0.1 dB of full scale; peak %s dBFS", r.flatPeaks, perSec, r.nearFullScale, f1(r.peakDb)), clipM, clipL, Confidence.HIGH);
         double dc = Math.max(Math.abs(r.dcLeft), Math.abs(r.dcRight));
         si.add("DC offset", String.format(Locale.US, "left %.5f, right %.5f", r.dcLeft, r.dcRight), dc > 0.002 ? "A measurable DC offset: harmless for listening, but it reduces headroom slightly." : "Negligible.",
                 dc > 0.002 ? Level.CAUTION : Level.INFO, Confidence.HIGH);
@@ -569,7 +657,11 @@ public final class Forensics {
                 : r.cutoffKind.startsWith("Content extends") ? "High-frequency content reaches the top of what this sample rate can hold."
                 : r.cutoffKind.startsWith("Insufficient") ? "There is too little high-frequency music to tell whether the bandwidth was limited."
                 : "The upper limit could not be judged reliably.";
-        fb.add("Bandwidth", r.cutoffKind + (r.cutoffHz > 0 ? String.format(Locale.US, " at about %.1f kHz (Nyquist %.1f kHz)", r.cutoffHz / 1000, r.rate / 2000.0) : ""), cm, Level.INFO, r.cutoffConfidence);
+        fb.add("Musical bandwidth", r.cutoffKind + (r.cutoffHz > 0 ? String.format(Locale.US, " at about %.1f kHz (Nyquist %.1f kHz)", r.cutoffHz / 1000, r.rate / 2000.0) : ""), cm, Level.INFO, r.cutoffConfidence);
+        fb.add("Maximum detectable extent", String.format(Locale.US, "energy detectable to %.1f kHz", r.extentHz / 1000)
+                        + (!Double.isNaN(r.extentBelowMusicDb) && r.extentHz > r.cutoffHz + 500 ? String.format(Locale.US, "; above the musical bandwidth it is about %.0f dB below the music", r.extentBelowMusicDb) : ""),
+                r.extentHz > r.cutoffHz + 500 ? "Faint energy above the musical bandwidth (noise, dither or low-level ultrasonic content) is reported here and does not change the bandwidth above." : "",
+                Level.INFO, Confidence.MEDIUM);
         fb.add("Ultrasonic (above 20 kHz)", Double.isNaN(r.ultrasonicDb) ? r.ultrasonicKind
                         : String.format(Locale.US, "%s; %.1f dB of the total energy, %.1f dBFS RMS; available band %.1f kHz", r.ultrasonicKind, r.ultrasonicDb, r.ultrasonicRmsDb, r.ultrasonicBandwidthHz / 1000),
                 "Ultrasonic energy is not a defect, is not removed, and is not evidence of watermarking or of how the audio was made.", Level.INFO,
@@ -599,8 +691,13 @@ public final class Forensics {
                     nf.hiss ? Level.CAUTION : Level.INFO, nf.measured ? Confidence.MEDIUM : Confidence.LOW);
             List<String> hum = new ArrayList<>(), whine = new ArrayList<>();
             for (double t : nf.tonesHz) (Noise.mains(t) ? hum : whine).add(String.format(Locale.US, "%.0f Hz", t));
-            na.add("Electrical hum", hum.isEmpty() ? "none found" : String.join(", ", hum), hum.isEmpty() ? "" : "Steady mains-related tones present in the quiet moments.", hum.isEmpty() ? Level.INFO : Level.DEFECT, Confidence.MEDIUM);
-            na.add("Tonal whine", whine.isEmpty() ? "none found" : String.join(", ", whine), whine.isEmpty() ? "" : "Steady tones present when the music stops.", whine.isEmpty() ? Level.INFO : Level.CAUTION, Confidence.MEDIUM);
+            // "None found" is only as good as the quietest moments: in a dense mix, low-level hum can hide under the music.
+            boolean quietEnough = r.quietPassageDb <= -60;
+            String hidden = quietEnough ? "" : String.format(Locale.US, "None found, but the quietest moments are at %.0f dBFS, so steady tones more than about 10 dB below that could be hidden by the music.", r.quietPassageDb);
+            na.add("Electrical hum", hum.isEmpty() ? "none found" : String.join(", ", hum), hum.isEmpty() ? hidden : "Steady mains-related tones present in the quiet moments.",
+                    hum.isEmpty() ? Level.INFO : Level.DEFECT, hum.isEmpty() && !quietEnough ? Confidence.LOW : Confidence.MEDIUM);
+            na.add("Tonal whine", whine.isEmpty() ? "none found" : String.join(", ", whine), whine.isEmpty() ? hidden : "Steady tones present when the music stops.",
+                    whine.isEmpty() ? Level.INFO : Level.CAUTION, whine.isEmpty() && !quietEnough ? Confidence.LOW : Confidence.MEDIUM);
         } else na.add("Hiss, hum and whine", "cannot be judged", "Too few quiet moments to separate steady noise from the music.", Level.INFO, Confidence.NONE);
         r.sections.add(na);
         // Stereo and phase.
@@ -628,8 +725,10 @@ public final class Forensics {
         r.sections.add(sp);
         // Resolution and format.
         Section rf = new Section("Resolution and format");
-        rf.add("Declared container bit depth", r.declaredBits > 0 ? r.declaredBits + "-bit" + (info != null && info.floating ? " float" : "") + (info != null && !info.codec.isEmpty() ? " (" + info.codec + ")" : "") : "not known for this copy",
-                "What the file says it holds.", Level.INFO, Confidence.NONE);
+        rf.add("Declared container bit depth", r.declaredBits > 0 ? r.declaredBits + "-bit" + (r.declaredFormat.isEmpty() ? "" : " " + r.declaredFormat)
+                        + (r.declaredRate > 0 ? String.format(Locale.US, ", %d Hz", r.declaredRate) : "") + " (from the " + r.declaredFrom + ")"
+                        : r.declaredFormat.isEmpty() ? "not known (the original file's header was not available)" : r.declaredFormat,
+                "What the original file says it holds.", Level.INFO, Confidence.NONE);
         rf.add("Observed sample quantisation", r.usedBits >= 32 ? "not on a 16- or 24-bit grid (float or processed)" : "every sample on the " + r.usedBits + "-bit grid",
                 r.declaredBits > 16 && r.usedBits == 16 ? "The extra container bits are empty: the audio is 16-bit." : r.codesNote, r.declaredBits > 16 && r.usedBits == 16 ? Level.CAUTION : Level.INFO, Confidence.HIGH);
         rf.add("Estimated effective resolution", Double.isNaN(r.effectiveBits) ? "cannot be estimated" : String.format(Locale.US, "about %.0f bits (background %.0f dB below full scale)", r.effectiveBits, -3.01 - r.noiseFloorDb),
@@ -641,9 +740,13 @@ public final class Forensics {
         mp.add("Declared metadata (as found, not verified)", r.metadata.isEmpty() ? "none found" + r.metadataNote : r.metadata.toString(),
                 r.suno ? "Includes Suno metadata. Declared tags are what the file says; they are not checked." : "Declared tags are what the file says; they are not checked.", Level.INFO, Confidence.NONE);
         mp.add("Independently measured", String.format(Locale.US, "%d Hz, %s; peak %s dBFS; %s", r.rate, r.usedBits >= 32 ? "float or processed samples" : r.usedBits + "-bit samples", f1(r.peakDb), r.cutoffKind.toLowerCase(Locale.US)),
-                r.declaredBits > 0 && r.usedBits < 32 && r.usedBits != r.declaredBits ? "The measured resolution differs from the declared bit depth." : "These come from the audio itself.", Level.INFO, Confidence.HIGH);
-        mp.add("Cryptographic provenance (C2PA)", r.c2pa, "Master Room does not verify content credentials; when a manifest is present it is reported only. It is not needed for mastering.", Level.INFO, Confidence.NONE);
-        mp.add("Limits", LIMITS, "", Level.INFO, Confidence.NONE);
+                (r.declaredBits > 0 && r.usedBits < 32 && r.usedBits != r.declaredBits ? "The measured resolution differs from the declared bit depth. " : "")
+                        + (r.declaredRate > 0 && r.declaredRate != r.rate ? String.format(Locale.US, "The file declares %d Hz; this audio is %d Hz. ", r.declaredRate, r.rate) : "")
+                        + "These come from the audio itself.", Level.INFO, Confidence.HIGH);
+        mp.add("Cryptographic provenance (C2PA)", r.c2paState.label + ": " + r.c2paDetail,
+                r.c2paState == C2pa.DETECTED ? "Content Credentials appear to be embedded. Master Room does not verify them, so neither their signer nor their claims are confirmed."
+                        : r.c2paState == C2pa.NONE ? "No Content Credentials were found where this format carries them. Their absence says nothing about how the audio was made."
+                        : "Master Room could not check this file for Content Credentials. Not needed for mastering.", Level.INFO, Confidence.NONE);
         r.sections.add(mp);
         r.sectionsCount = r.sections.size();
     }
@@ -672,57 +775,125 @@ public final class Forensics {
 
     // ---- Declared tags (read-only) -------------------------------------------------------------------------------
 
-    /** Tags the file itself declares: WAV LIST/INFO, FLAC Vorbis comments, ID3v2 text frames; and whether a C2PA manifest is present. */
-    static void readTags(File f, Report r) {
-        String name = f.getName().toLowerCase(Locale.US);
-        try {
-            if (name.endsWith(".flac")) {
-                Flac.Decoded d = Flac.decode(f, (smp, n) -> {});
-                if (!d.vendor.isEmpty()) r.metadata.put("encoder (vendor)", d.vendor);
-                for (String c : d.comments) { int eq = c.indexOf('='); if (eq > 0) r.metadata.put(c.substring(0, eq).toUpperCase(Locale.US), c.substring(eq + 1)); }
-            } else {
-                byte[] head = new byte[(int) Math.min(f.length(), 4 << 20)];
-                try (InputStream in = new FileInputStream(f)) { int got = 0; while (got < head.length) { int n = in.read(head, got, head.length - got); if (n < 0) break; got += n; } }
-                if (name.endsWith(".wav")) wavInfo(head, r);
-                else if (head.length > 10 && head[0] == 'I' && head[1] == 'D' && head[2] == '3') id3(head, r);
-                else r.metadataNote = " (tags in this format are not read)";
-                if (contains(head, "c2pa") || contains(head, "application/x-c2pa-manifest-store") || contains(head, "jumb"))
-                    r.c2pa = "a C2PA manifest appears to be present; not verified";
+    /**
+     * The original file's bytes that tag and header reading need: the first 4 MB and the last 2 MB, plus the total
+     * length. WAV chunks and FLAC/ID3 metadata that fall in those regions are read; anything in between is unknown.
+     */
+    public static final class Container {
+        public static final int HEAD = 4 << 20, TAIL = 2 << 20;
+        final byte[] head, tail; final long length; final String kind;
+        public Container(byte[] head, byte[] tail, long length, String name) {
+            this.head = head; this.tail = tail == null ? new byte[0] : tail; this.length = length;
+            String n = name == null ? "" : name.toLowerCase(Locale.US);
+            boolean riff = head.length >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F' && head[8] == 'W' && head[9] == 'A' && head[10] == 'V' && head[11] == 'E';
+            boolean flac = head.length >= 4 && head[0] == 'f' && head[1] == 'L' && head[2] == 'a' && head[3] == 'C';
+            boolean id3 = head.length >= 10 && head[0] == 'I' && head[1] == 'D' && head[2] == '3';
+            kind = riff ? "wav" : flac ? "flac" : id3 || n.endsWith(".mp3") ? "mp3" : "other";
+        }
+        public static Container of(File f) throws IOException {
+            long len = f.length();
+            byte[] head = new byte[(int) Math.min(len, HEAD)], tail = new byte[(int) Math.max(0, Math.min(TAIL, len - head.length))];
+            try (java.io.RandomAccessFile in = new java.io.RandomAccessFile(f, "r")) {
+                in.readFully(head);
+                if (tail.length > 0) { in.seek(len - tail.length); in.readFully(tail); }
             }
-        } catch (IOException | RuntimeException e) {
+            return new Container(head, tail, len, f.getName());
+        }
+        /** Byte at an absolute position, or −1 when it lies outside the head and tail. */
+        int at(long p) {
+            if (p >= 0 && p < head.length) return head[(int) p] & 255;
+            long t = p - (length - tail.length);
+            return t >= 0 && t < tail.length && p < length ? tail[(int) t] & 255 : -1;
+        }
+        boolean has(long p, int n) { for (long i = p; i < p + n; i++) if (at(i) < 0) return false; return true; }
+        byte[] bytes(long p, int n) { byte[] b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte) at(p + i); return b; }
+        long le32(long p) { return at(p) | (long) at(p + 1) << 8 | (long) at(p + 2) << 16 | (long) at(p + 3) << 24; }
+        int le16(long p) { return at(p) | at(p + 1) << 8; }
+    }
+
+    static void readTags(File f, Report r) {
+        try { readTags(Container.of(f), r); } catch (IOException e) { r.metadataNote = " (tags could not be read: " + e.getMessage() + ")"; }
+    }
+
+    /** Header facts, declared tags and Content Credentials presence from the original file. Read-only. */
+    static void readTags(Container c, Report r) {
+        try {
+            switch (c.kind) {
+                case "wav": wav(c, r); break;
+                case "flac": flac(c, r); break;
+                case "mp3": mp3(c, r); break;
+                default:
+                    r.metadataNote = " (tags in this format are not read)";
+                    r.c2paState = C2pa.UNSUPPORTED; r.c2paDetail = "Content Credentials inspection is not supported for this file type";
+            }
+        } catch (RuntimeException e) {
             r.metadataNote = " (tags could not be read: " + e.getMessage() + ")";
+            r.c2paState = C2pa.UNSUPPORTED; r.c2paDetail = "the file's structure could not be read";
         }
         for (Map.Entry<String, String> e : r.metadata.entrySet())
             if ((e.getKey() + " " + e.getValue()).toLowerCase(Locale.US).contains("suno")) r.suno = true;
     }
-    private static boolean contains(byte[] b, String s) {
-        byte[] n = s.getBytes(StandardCharsets.US_ASCII);
-        outer: for (int i = 0; i + n.length <= b.length; i++) { for (int j = 0; j < n.length; j++) if (b[i + j] != n[j]) continue outer; return true; }
-        return false;
-    }
 
-    private static void wavInfo(byte[] b, Report r) {
-        for (int p = 12; p + 8 <= b.length; ) {
-            String id = new String(b, p, 4, StandardCharsets.US_ASCII);
-            long size = u32(b, p + 4);
-            if (id.equals("LIST") && p + 12 <= b.length && new String(b, p + 8, 4, StandardCharsets.US_ASCII).equals("INFO")) {
-                for (int q = p + 12; q + 8 <= Math.min(b.length, p + 8 + size); ) {
-                    String key = new String(b, q, 4, StandardCharsets.US_ASCII);
-                    int len = (int) u32(b, q + 4);
-                    if (q + 8 + len > b.length) break;
-                    r.metadata.put(key, new String(b, q + 8, len, StandardCharsets.UTF_8).replace("\u0000", "").trim());
+    private static void wav(Container c, Report r) {
+        boolean complete = true, found = false;
+        for (long p = 12; p + 8 <= c.length; ) {
+            if (!c.has(p, 8)) { complete = false; break; }
+            String id = new String(c.bytes(p, 4), StandardCharsets.US_ASCII);
+            long size = c.le32(p + 4);
+            if (id.equals("fmt ") && c.has(p + 8, 16)) {
+                int tag = c.le16(p + 8), bits = c.le16(p + 22);
+                r.declaredRate = (int) c.le32(p + 12);
+                if (tag == 0xFFFE && size >= 26 && c.has(p + 8, 26)) { int valid = c.le16(p + 26); tag = c.le16(p + 32); if (valid > 0) bits = valid; }
+                r.declaredBits = bits; r.declaredFormat = tag == 3 ? "IEEE float" : tag == 1 ? "PCM integer" : "format " + tag; r.declaredFrom = "WAV header";
+            } else if (id.equals("LIST") && c.has(p + 8, 4) && new String(c.bytes(p + 8, 4), StandardCharsets.US_ASCII).equals("INFO") && size < (1 << 20)) {
+                for (long q = p + 12; q + 8 <= p + 8 + size; ) {
+                    if (!c.has(q, 8)) break;
+                    String key = new String(c.bytes(q, 4), StandardCharsets.US_ASCII); int len = (int) c.le32(q + 4);
+                    if (len < 0 || !c.has(q + 8, len)) break;
+                    r.metadata.put(key, new String(c.bytes(q + 8, len), StandardCharsets.UTF_8).replace("\u0000", "").trim());
                     q += 8 + len + (len & 1);
                 }
-            }
-            if (id.equalsIgnoreCase("C2PA")) r.c2pa = "a C2PA chunk is present; not verified";
-            if (id.equals("data")) break;
+            } else if (id.equalsIgnoreCase("C2PA")) found = true;
             p += 8 + size + (size & 1);
         }
+        c2paResult(r, found, complete, "WAV chunks");
     }
 
-    private static void id3(byte[] b, Report r) {
-        int size = (b[6] & 127) << 21 | (b[7] & 127) << 14 | (b[8] & 127) << 7 | (b[9] & 127), major = b[3];
-        for (int p = 10; p + 10 <= Math.min(b.length, 10 + size); ) {
+    private static void flac(Container c, Report r) {
+        boolean complete = false, found = false;
+        for (long p = 4; c.has(p, 4); ) {
+            int h = c.at(p), type = h & 127; long len = (long) c.at(p + 1) << 16 | c.at(p + 2) << 8 | c.at(p + 3);
+            if (!c.has(p + 4, (int) Math.min(len, 1 << 20))) break;
+            if (type == 0 && len >= 18) {
+                long sr = (long) c.at(p + 14) << 12 | c.at(p + 15) << 4 | c.at(p + 16) >> 4;
+                int bps = ((c.at(p + 16) & 1) << 4 | c.at(p + 17) >> 4) + 1;
+                r.declaredRate = (int) sr; r.declaredBits = bps; r.declaredFormat = "FLAC"; r.declaredFrom = "FLAC STREAMINFO";
+            } else if (type == 4) {
+                long q = p + 4, vl = c.le32(q); String vendor = new String(c.bytes(q + 4, (int) vl), StandardCharsets.UTF_8);
+                if (!vendor.isEmpty()) r.metadata.put("encoder (vendor)", vendor);
+                q += 4 + vl; long n = c.le32(q); q += 4;
+                for (long i = 0; i < n && q + 4 <= p + 4 + len; i++) {
+                    int l = (int) c.le32(q); String kv = new String(c.bytes(q + 4, l), StandardCharsets.UTF_8); q += 4 + l;
+                    int eq = kv.indexOf('='); if (eq > 0) r.metadata.put(kv.substring(0, eq).toUpperCase(Locale.US), kv.substring(eq + 1));
+                }
+            } else if (type == 2 && len >= 4) {
+                String app = new String(c.bytes(p + 4, 4), StandardCharsets.US_ASCII).toLowerCase(Locale.US);
+                byte[] body = c.bytes(p + 4, (int) Math.min(len, 1 << 16));
+                if (app.contains("c2pa") || contains(body, "c2pa") || contains(body, "jumb")) found = true;
+            }
+            p += 4 + len;
+            if ((h & 128) != 0) { complete = true; break; }
+        }
+        c2paResult(r, found, complete, "FLAC metadata blocks");
+    }
+
+    private static void mp3(Container c, Report r) {
+        r.declaredFormat = "MP3 (lossy: no fixed bit depth)"; r.declaredFrom = "file type";
+        if (!(c.at(0) == 'I' && c.at(1) == 'D' && c.at(2) == '3')) { c2paResult(r, false, true, "ID3 tag (none present)"); return; }
+        int size = (c.at(6) & 127) << 21 | (c.at(7) & 127) << 14 | (c.at(8) & 127) << 7 | (c.at(9) & 127), major = c.at(3);
+        if (!c.has(0, 10 + size)) { c2paResult(r, false, false, "ID3 tag"); return; }
+        byte[] b = c.bytes(0, 10 + size); boolean found = false;
+        for (int p = 10; p + 10 <= b.length; ) {
             String id = new String(b, p, 4, StandardCharsets.US_ASCII);
             if (id.charAt(0) == 0) break;
             int len = major >= 4 ? (b[p + 4] & 127) << 21 | (b[p + 5] & 127) << 14 | (b[p + 6] & 127) << 7 | (b[p + 7] & 127) : (int) be32(b, p + 4);
@@ -732,11 +903,22 @@ public final class Forensics {
                 java.nio.charset.Charset cs = enc == 1 ? StandardCharsets.UTF_16 : enc == 2 ? StandardCharsets.UTF_16BE : enc == 3 ? StandardCharsets.UTF_8 : StandardCharsets.ISO_8859_1;
                 int from = p + 11 + (id.equals("COMM") ? 3 : 0);
                 r.metadata.put(id, new String(b, from, p + 10 + len - from, cs).replace("\u0000", " ").trim());
-            }
+            } else if (id.equals("GEOB") && contains(Arrays.copyOfRange(b, p + 10, Math.min(b.length, p + 10 + Math.min(len, 256))), "application/x-c2pa-manifest-store")) found = true;
             p += 10 + len;
         }
+        c2paResult(r, found, true, "ID3 frames");
     }
 
-    private static long u32(byte[] b, int p) { return (b[p] & 255L) | (b[p + 1] & 255L) << 8 | (b[p + 2] & 255L) << 16 | (b[p + 3] & 255L) << 24; }
+    private static void c2paResult(Report r, boolean found, boolean complete, String where) {
+        if (found) { r.c2paState = C2pa.DETECTED; r.c2paDetail = "a manifest is present in the " + where + "; Master Room cannot verify it"; }
+        else if (complete) { r.c2paState = C2pa.NONE; r.c2paDetail = "none in the " + where; }
+        else { r.c2paState = C2pa.UNSUPPORTED; r.c2paDetail = "the " + where + " could not all be read (part of the file lies outside what was inspected)"; }
+    }
+
+    private static boolean contains(byte[] b, String s) {
+        byte[] n = s.getBytes(StandardCharsets.US_ASCII);
+        outer: for (int i = 0; i + n.length <= b.length; i++) { for (int j = 0; j < n.length; j++) if (b[i + j] != n[j]) continue outer; return true; }
+        return false;
+    }
     private static long be32(byte[] b, int p) { return (b[p] & 255L) << 24 | (b[p + 1] & 255L) << 16 | (b[p + 2] & 255L) << 8 | (b[p + 3] & 255L); }
 }

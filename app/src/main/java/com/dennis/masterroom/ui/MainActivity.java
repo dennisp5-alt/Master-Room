@@ -951,19 +951,16 @@ public final class MainActivity extends Activity {
         if (cached == null) Toast.makeText(this, "Inspecting the source…", Toast.LENGTH_SHORT).show();
         worker.execute(() -> {
             Forensics.Report r = cached; String error = null;
-            File tags = null;
             if (r == null) try {
                 SourceInfo info = new SourceInfo();
                 boolean fromOriginal = !(src != null && src.isFile());
                 Audio a = fromOriginal ? Decoder.open(app, from, info) : Wav.read(src);
-                if (from != null) tags = copyHead(from);
-                r = Forensics.inspect(a, tags, fromOriginal ? info : null);
+                Forensics.Container original = from == null ? null : readContainer(from);
+                r = Forensics.inspect(a, original, fromOriginal ? info : null);
                 r.source = "Source";
                 synchronized (inspected) { inspected.put(key, r); }
             } catch (Throwable e) {
                 error = "The inspector could not run: " + (e instanceof OutOfMemoryError ? "not enough memory" : e.getMessage());
-            } finally {
-                if (tags != null) tags.delete();
             }
             final Forensics.Report shown = r; final String err = error;
             main.post(() -> ui(a -> {
@@ -1006,17 +1003,26 @@ public final class MainActivity extends Activity {
     }
 
     /** The first 4 MB of the original file, under its own extension, so its declared tags can be read. */
-    private static File copyHead(Uri uri) throws IOException {
-        String name = String.valueOf(uri.getLastPathSegment()).toLowerCase(java.util.Locale.US);
-        String type = String.valueOf(app.getContentResolver().getType(uri));
-        String ext = name.endsWith(".flac") || type.contains("flac") ? ".flac" : name.endsWith(".mp3") || type.contains("mpeg") ? ".mp3" : name.endsWith(".wav") || type.contains("wav") ? ".wav" : ".bin";
-        File out = File.createTempFile("masterroom-tags-", ext, app.getCacheDir());
-        try (java.io.InputStream in = app.getContentResolver().openInputStream(uri); java.io.OutputStream o = new java.io.FileOutputStream(out)) {
-            if (in == null) return out;
-            byte[] b = new byte[1 << 16]; long left = ext.equals(".flac") ? Long.MAX_VALUE : 4L << 20;
-            for (int n; left > 0 && (n = in.read(b, 0, (int) Math.min(b.length, left))) > 0; left -= n) o.write(b, 0, n);
+    /**
+     * The original file's first 4 MB and last 2 MB, read once through the stream (nothing is written or kept): enough
+     * for the WAV/FLAC header, its tags and Content Credentials chunks at either end.
+     */
+    private static Forensics.Container readContainer(Uri uri) throws IOException {
+        byte[] head = new byte[Forensics.Container.HEAD], ring = new byte[Forensics.Container.TAIL];
+        long total = 0; int h = 0;
+        try (java.io.InputStream in = app.getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("the file could not be opened");
+            byte[] b = new byte[1 << 16];
+            for (int n; (n = in.read(b)) > 0; ) {
+                for (int i = 0; i < n; i++) { if (h < head.length) head[h++] = b[i]; ring[(int) ((total + i) % ring.length)] = b[i]; }
+                total += n;
+            }
         }
-        return out;
+        int tl = (int) Math.max(0, Math.min(ring.length, total - h));
+        byte[] tail = new byte[tl];
+        for (int i = 0; i < tl; i++) tail[i] = ring[(int) ((total - tl + i) % ring.length)];
+        String name = String.valueOf(uri.getLastPathSegment());
+        return new Forensics.Container(java.util.Arrays.copyOf(head, h), tail, total, name);
     }
 
     /** Opens the list with the top of it in view, clear of the master button. */
