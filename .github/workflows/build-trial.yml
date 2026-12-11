@@ -3,7 +3,7 @@ name: Master Room trial APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output', 'feature/v0.9.2-forensics-inspector']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output', 'feature/v0.9.2-forensics-inspector', 'feature/v0.9.3-restoration-restraint']
   pull_request:
     branches: [main]
 
@@ -77,7 +77,8 @@ jobs:
           mkdir -p /tmp/v085host
           javac -nowarn -encoding UTF-8 -d /tmp/v085host $(find /tmp/v085/app/src/main/java/com/dennis/masterroom/engine /tmp/v085/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java tools/check/com/dennis/masterroom/engine/GenreIntegrity.java
           java -Xmx3g -cp /tmp/v085host com.dennis.masterroom.engine.GenreIntegrity genres-085.txt &
-          java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreIntegrity genres-now.txt &
+          # v0.9.3 changed only the top-end clean-up and click repair; in legacy mode every other stage must match.
+          java -Xmx3g -Dmasterroom.legacyRestoration=true -cp build/host com.dennis.masterroom.engine.GenreIntegrity genres-now.txt &
           wait
           test "$(wc -l < genres-now.txt)" = 54
           diff genres-085.txt genres-now.txt && echo "ALL GENRES PCM-IDENTICAL TO v0.8.5"
@@ -111,7 +112,14 @@ jobs:
           set -o pipefail
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.InspectorCalibration | tee calibration.txt
           grep -q "INSPECTOR CALIBRATION PASSED" calibration.txt
-      - name: Clean, Warm and Punch PCM-identical to v0.8.8
+      - name: v0.9.3 restoration restraint (top-end clean-up gating, click evidence) and legacy baseline
+        run: |
+          set -o pipefail
+          javac -nowarn -encoding UTF-8 -cp build/host -d build/host tools/check/com/dennis/masterroom/engine/QualityAudit.java tools/check/com/dennis/masterroom/engine/QualityAblation.java tools/check/com/dennis/masterroom/engine/RestorationChecks.java
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.RestorationChecks | tee restoration.txt
+          grep -q "RESTORATION CHECKS PASSED" restoration.txt
+          java -Xmx3g -Dmasterroom.legacyRestoration=true -cp build/host com.dennis.masterroom.engine.RestorationChecks | tee restoration-legacy.txt
+      - name: Clean, Warm and Punch PCM-identical to v0.8.8 (legacy restoration mode)
         run: |
           # v0.8.8 = the last commit of fix/master-room-complete-stability before v0.9 (4108c9d).
           git fetch -q --depth=50 origin 4108c9d8d8eb5994c939a1ecee3a70f038526578 || git fetch -q --depth=50 origin fix/master-room-complete-stability
@@ -119,9 +127,9 @@ jobs:
           mkdir -p /tmp/v088host
           javac -nowarn -encoding UTF-8 -d /tmp/v088host $(find /tmp/v088/app/src/main/java/com/dennis/masterroom/engine /tmp/v088/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java
           java -Xmx3g -cp /tmp/v088host com.dennis.masterroom.engine.AudioIntegrity v088.txt quick
-          java -Xmx3g -cp build/host com.dennis.masterroom.engine.AudioIntegrity v09.txt quick
+          java -Xmx3g -Dmasterroom.legacyRestoration=true -cp build/host com.dennis.masterroom.engine.AudioIntegrity v09.txt quick
           diff v088.txt v09.txt && echo "CLEAN, WARM AND PUNCH IDENTICAL TO v0.8.8"
-      - name: Sound unchanged against main
+      - name: Sound unchanged against main (legacy restoration mode)
         run: |
           # The same harness masters the same material with main's engine and this one, in this job,
           # and every master, delivered file, MP3 and resampler output must hash the same.
@@ -129,12 +137,14 @@ jobs:
           mkdir -p /tmp/mainhost
           javac -nowarn -encoding UTF-8 -d /tmp/mainhost $(find /tmp/main/app/src/main/java/com/dennis/masterroom/engine /tmp/main/app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/AudioIntegrity.java
           java -Xmx3g -cp /tmp/mainhost com.dennis.masterroom.engine.AudioIntegrity main.txt quick
-          java -Xmx3g -cp build/host com.dennis.masterroom.engine.AudioIntegrity branch.txt quick
+          java -Xmx3g -Dmasterroom.legacyRestoration=true -cp build/host com.dennis.masterroom.engine.AudioIntegrity branch.txt quick
           cat branch.txt
           diff main.txt branch.txt && echo "SOUND IDENTICAL TO MAIN"
       - name: Fetch fonts
         run: bash tools/fetch_fonts.sh
       - name: Build APK and lint
+        # v0.9.3 is validated headless first (owner brief): no APK until the DSP results are accepted.
+        if: github.ref_name != 'feature/v0.9.3-restoration-restraint'
         run: ./gradlew --no-daemon assembleDebug lintDebug
       - uses: actions/upload-artifact@v4
         if: always()
@@ -143,6 +153,7 @@ jobs:
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
+        if: github.ref_name != 'feature/v0.9.3-restoration-restraint'
         with:
           name: MasterRoom-trial-APK
           path: app/build/outputs/apk/debug/*.apk

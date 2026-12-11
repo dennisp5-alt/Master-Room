@@ -13,6 +13,8 @@ import java.util.List;
 final class Repair {
     static final class Outcome {
         int clicks, dropouts;
+        /** v0.9.3: spikes that were examined but left as they were, because the evidence was not strong enough. */
+        int untouched;
         boolean startBurst;
         Audio audio;
     }
@@ -20,6 +22,13 @@ final class Repair {
     private static final float SPIKE = 16;
     /** More than this many per minute means it is reading the music, not damage. */
     private static final int MAX_PER_MINUTE = 30;
+
+    /** v0.9.3: a click is a spike on otherwise continuous sound, so the level just before and just after it match.
+     *  A note, hit or consonant starts something, so the level after it rises. Spikes whose surroundings differ by
+     *  more than this are left untouched. (-Dmasterroom.legacyRestoration=true restores v0.9.2.) */
+    static final double CONTINUITY_DB = 4.5;
+    /** v0.9.3: after rebuilding, what was removed must peak this far above the local level, or the samples are put back. */
+    static final double REMOVED_OVER_LOCAL = 3.0;
 
     private static final class Gap { int from, to; boolean dropout; Gap(int f, int t, boolean d) { from = f; to = t; dropout = d; } }
 
@@ -36,9 +45,11 @@ final class Repair {
         if (count(right, false) > MAX_PER_MINUTE * minutes) dropClicks(right);
         if (left.isEmpty() && right.isEmpty() && burstEnd == 0) return o;
         Audio out = own ? in : in.copy();
-        for (Gap g : left) fill(out.l, g);
-        for (Gap g : right) fill(out.r, g);
-        o.clicks = count(left, false) + count(right, false);
+        int kept = 0;
+        for (Gap g : left) kept += fillChecked(out.l, g, out.rate) ? 0 : (g.dropout ? 0 : 1);
+        for (Gap g : right) kept += fillChecked(out.r, g, out.rate) ? 0 : (g.dropout ? 0 : 1);
+        o.clicks = count(left, false) + count(right, false) - kept;
+        o.untouched = kept;
         o.dropouts = count(left, true) + count(right, true);
         if (burstEnd > 0) {
             o.startBurst = true;
@@ -90,7 +101,7 @@ final class Repair {
     private static List<Gap> gaps(float[] x, int rate) {
         List<Gap> out = new ArrayList<>();
         findDropouts(x, rate, out);
-        findClicks(x, out);
+        findClicks(x, rate, out);
         out.sort((a, b) -> a.from - b.from);
         return out;
     }
@@ -110,6 +121,16 @@ final class Repair {
         }
     }
 
+    /** Level 5..1 ms before the spike against 1..5 ms after it (the spike itself excluded). */
+    static boolean continuous(float[] x, int top, int rate) {
+        int a = Math.max(1, rate / 1000), b = rate / 200;      // 1..5 ms each side (sweep in docs/RESTORATION_V093.md)
+        if (top - b < 0 || top + b >= x.length) return false;
+        double before = rms(x, top - b, top - a), after = rms(x, top + a, top + b);
+        if (before < 1e-6 && after < 1e-6) return false;
+        double d = 20 * Math.log10(Math.max(1e-9, after) / Math.max(1e-9, before));
+        return Math.abs(d) <= CONTINUITY_DB;
+    }
+
     private static double rms(float[] x, int from, int to) {
         double sum = 0;
         for (int i = from; i < to; i++) sum += x[i] * x[i];
@@ -120,7 +141,7 @@ final class Repair {
      * A click is one sharp spike with nothing like it nearby. A drum or consonant is sharp
      * too, but it is followed by more of the same, so it fails the neighbour test.
      */
-    private static void findClicks(float[] x, List<Gap> out) {
+    private static void findClicks(float[] x, int rate, List<Gap> out) {
         int n = x.length;
         if (n < 4096) return;
         float[] h = new float[n];
@@ -140,7 +161,7 @@ final class Repair {
                 for (int j = top - 96; j <= top + 96 && alone; j++) {
                     if (Math.abs(j - top) >= 7 && h[j] > near) alone = false;
                 }
-                if (alone) out.add(new Gap(top - 4, top + 6, false));
+                if (alone && (CleanUp.LEGACY || continuous(x, top, rate))) out.add(new Gap(top - 4, top + 6, false));
                 i = top + 96;
             }
         }
@@ -172,6 +193,23 @@ final class Repair {
             if (err <= 0) break;
         }
     }
+
+    /** Rebuilds the gap; for a click, keeps the rebuild only if what it removed clearly stands above the local level.
+     *  Returns true if the repair was kept. Dropouts (digital silence) are always rebuilt. */
+    private static boolean fillChecked(float[] x, Gap g, int rate) {
+        if (g.dropout || CleanUp.LEGACY) { fill(x, g); return true; }
+        float[] before = Arrays.copyOfRange(x, g.from, g.to);
+        fill(x, g);
+        double peak = 0;
+        for (int i = g.from; i < g.to; i++) peak = Math.max(peak, Math.abs(before[i - g.from] - x[i]));
+        int w = rate / 100;
+        double local = Math.sqrt((sq(x, Math.max(0, g.from - w), g.from) + sq(x, g.to, Math.min(x.length, g.to + w))) / Math.max(1, 2 * w));
+        if (peak >= REMOVED_OVER_LOCAL * Math.max(1e-6, local)) return true;
+        System.arraycopy(before, 0, x, g.from, before.length);      // not clearly a click: leave it as it was
+        return false;
+    }
+
+    private static double sq(float[] x, int from, int to) { double s = 0; for (int i = from; i < to; i++) s += x[i] * x[i]; return s; }
 
     /** Least-squares rebuild of the gap from a model of the audio on both sides. */
     private static void fill(float[] x, Gap g) {

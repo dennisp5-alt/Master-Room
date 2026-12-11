@@ -14,7 +14,24 @@ import java.util.Arrays;
 final class CleanUp {
     static final class Outcome {
         double resonanceMaxDb, resonancePercent, swirlMaxDb, swirlPercent;
+        /** v0.9.3: how strongly the song shows isolated top-end specks (0 = like natural music, 1 = clear swirl). */
+        double swirlEvidence, swirlConfidence;
     }
+
+    /** v0.9.3 regression switch: -Dmasterroom.legacyRestoration=true restores the v0.9.2 behaviour exactly. */
+    static final boolean LEGACY = Boolean.getBoolean("masterroom.legacyRestoration");
+
+    // v0.9.3 swirl restraint. Specks are judged only where they could be heard, only when the song as a whole shows
+    // far more of them than natural recordings do, and cuts move smoothly so a steady sound is never modulated.
+    static final double SPECK_ON = 6.3, SPECK_HOLD = 3.2;          // 8 dB to start a cut, 5 dB to keep it (hysteresis)
+    static final double AUDIBLE_DB = -25;                           // ignore bins further below the frame's top-end level
+    static final double ATTACK_DB_PER_FRAME = 2.0, RELEASE_S = 0.05; // smooth gain: limited attack, 50 ms release
+    // Gate set above every natural recording measured (highest 0.0148, a lossy-decoded file); see RestorationChecks.
+    // No test material has yet shown the swirl stage removing a defined artefact, so it stays out of natural music.
+    static final double EVIDENCE_NATURAL = 0.02, EVIDENCE_CLEAR = 0.05;
+    // A natural transient (cymbal, breath, pick) lifts many neighbouring bins at once; a speck lifts one or two.
+    static final int NARROW_BINS = 8;                                // look +-8 bins (about +-190 Hz at 48 kHz)
+    static final double NARROW_SHARE = 0.25;                         // at most a quarter of them may also stand out
 
     private static final double LOW_HZ = 250, HIGH_HZ = 14000, BANDS_PER_OCTAVE = 6;
     private static final double SWIRL_FROM_HZ = 7000, SWIRL_TO_HZ = 16000;
@@ -54,6 +71,15 @@ final class CleanUp {
         float[] outMid = new float[size], outSide = new float[size];
 
         int first = (int) Math.ceil(SWIRL_FROM_HZ / hz), last = Math.min(size / 2 - 2, (int) Math.floor(Math.min(SWIRL_TO_HZ, rate * 0.45) / hz));
+        double confidence = 1;
+        if (!LEGACY) {
+            out.swirlEvidence = swirlEvidence(mid, side, window, fft, frames, hop, first, last);
+            confidence = Math.max(0, Math.min(1, (out.swirlEvidence - EVIDENCE_NATURAL) / (EVIDENCE_CLEAR - EVIDENCE_NATURAL)));
+            out.swirlConfidence = confidence;
+        }
+        boolean[] speck = new boolean[size / 2 + 1];
+        double[] env = new double[size / 2 + 1];
+        double release = Math.exp(-(double) hop / (RELEASE_S * rate));
         double[][] re = new double[SPAN][size], im = new double[SPAN][size];
         float[][] power = new float[SPAN][size / 2 + 1];
         double[] top = new double[SPAN];
@@ -81,7 +107,12 @@ final class CleanUp {
             boolean hit = top[at] > 2.5 * Math.max(1e-12, line[SPAN / 2]);
             Arrays.fill(cuts, 0);
             boolean any = false;
-            if (!hit) {
+            if (!LEGACY) {
+                if (top[at] > 1e-9) loudFrames++;
+                double peak = restrained(power, at, first, last, hit, confidence, speck, env, release, cuts, line, gainDb);
+                if (peak > 0.5) swirlFrames++;
+                swirlMax = Math.max(swirlMax, peak);
+            } else if (!hit) {
                 for (int k = first; k <= last; k++) {
                     for (int i = 0; i < SPAN; i++) line[i] = power[i][k];
                     Arrays.sort(line);
@@ -92,8 +123,8 @@ final class CleanUp {
                     }
                 }
             }
-            if (top[at] > 1e-9) loudFrames++;
-            if (any) {
+            if (LEGACY && top[at] > 1e-9) loudFrames++;
+            if (LEGACY && any) {
                 swirlFrames++;
                 for (int k = first; k <= last; k++) {
                     double c = Math.max(cuts[k], Math.max(cuts[k - 1], cuts[k + 1]) * 0.5);
@@ -121,6 +152,90 @@ final class CleanUp {
             side[i] = m - d;
         }
         return in;
+    }
+
+    /** One frame of the v0.9.3 swirl decision. Returns the largest cut applied in this frame (dB). */
+    private static double restrained(float[][] power, int at, int first, int last, boolean hit, double confidence,
+                                     boolean[] speck, double[] env, double release, double[] wanted, double[] line, double[] gainDb) {
+        double mean = 0;
+        for (int k = first; k <= last; k++) mean += power[at][k];
+        mean /= (last - first + 1);
+        double audible = mean * Math.pow(10, AUDIBLE_DB / 10);
+        for (int k = first; k <= last; k++) {
+            wanted[k] = 0;
+            if (hit || confidence <= 0 || power[at][k] < audible) { speck[k] = false; continue; }
+            for (int i = 0; i < SPAN; i++) line[i] = power[i][k];
+            Arrays.sort(line);
+            double med = Math.max(1e-14, line[SPAN / 2]);
+            double ratio = power[at][k] / med;
+            speck[k] = speck[k] ? ratio > SPECK_HOLD : ratio > SPECK_ON;
+            wanted[k] = speck[k] ? Math.min(4, 0.6 * (10 * Math.log10(ratio) - 6)) * confidence : 0;
+        }
+        for (int k = first; k <= last; k++) {
+            if (wanted[k] <= 0) continue;
+            int c = 0, m = 0;
+            for (int j = Math.max(first, k - NARROW_BINS); j <= Math.min(last, k + NARROW_BINS); j++) { if (j == k) continue; m++; if (speck[j]) c++; }
+            if (c > NARROW_SHARE * m) line[0] = -1; else line[0] = 0;   // marker: wide
+            if (line[0] < 0) wanted[k] = -wanted[k];                     // keep the sign to undo after the scan
+        }
+        for (int k = first; k <= last; k++) if (wanted[k] < 0) wanted[k] = 0;
+        // A steady peak (a held note, a tone) and the bins around it are never cut: cutting beside it modulates it.
+        for (int k = first; k <= last; k++) {
+            if (power[at][k] > 2 * power[at][k - 1] && power[at][k] > 2 * power[at][k + 1]) {
+                for (int i = 0; i < SPAN; i++) line[i] = power[i][k];
+                Arrays.sort(line);
+                if (line[0] > 0.5 * line[SPAN - 1]) for (int j = Math.max(first, k - 2); j <= Math.min(last, k + 2); j++) wanted[j] = 0;
+            }
+        }
+        double peak = 0;
+        for (int k = first; k <= last; k++) {
+            double w = Math.max(wanted[k], Math.max(wanted[k - 1], wanted[k + 1]) * 0.5);
+            double e = env[k];
+            e = w > e ? Math.min(w, e + ATTACK_DB_PER_FRAME) : Math.max(w, e * release);
+            env[k] = e < 0.02 ? 0 : e;
+            gainDb[k] -= env[k];
+            peak = Math.max(peak, env[k]);
+        }
+        return peak;
+    }
+
+    /** Share of audible top-end cells (outside hits) standing well above their own 7-frame median: the statistic
+     *  the clean-up acts on, measured over the whole song before anything is changed. */
+    private static double swirlEvidence(float[] mid, float[] side, double[] window, Fft fft, int frames, int hop, int first, int last) {
+        int size = window.length;
+        double[] re = new double[size], im = new double[size], line = new double[SPAN], tl = new double[SPAN];
+        float[][] p = new float[SPAN][size / 2 + 1];
+        double[] tot = new double[SPAN];
+        boolean[] out = new boolean[size / 2 + 1];
+        long cells = 0, specks = 0;
+        for (int t = 0; t < frames; t++) {
+            if (t % 256 == 0) Engineer.checkStop();
+            int s = t % SPAN;
+            load(mid, side, window, t * hop - size, re, im);
+            fft.forward(re, im);
+            tot[s] = spread(re, im, p[s], first, last, size);
+            if (t < SPAN - 1) continue;
+            int at = (t - SPAN / 2) % SPAN;
+            System.arraycopy(tot, 0, tl, 0, SPAN);
+            Arrays.sort(tl);
+            if (tot[at] < 1e-9 || tot[at] > 2.5 * Math.max(1e-12, tl[SPAN / 2])) continue;   // silent, or a hit
+            double audible = tot[at] / (last - first + 1) * Math.pow(10, AUDIBLE_DB / 10);
+            for (int k = first; k <= last; k++) {
+                out[k] = false;
+                if (p[at][k] < audible) continue;
+                cells++;
+                for (int i = 0; i < SPAN; i++) line[i] = p[i][k];
+                Arrays.sort(line);
+                out[k] = p[at][k] > SPECK_ON * Math.max(1e-14, line[SPAN / 2]);
+            }
+            for (int k = first; k <= last; k++) {
+                if (!out[k]) continue;
+                int c = 0, m = 0;
+                for (int j = Math.max(first, k - NARROW_BINS); j <= Math.min(last, k + NARROW_BINS); j++) { if (j == k) continue; m++; if (out[j]) c++; }
+                if (c <= NARROW_SHARE * m) specks++;
+            }
+        }
+        return cells == 0 ? 0 : (double) specks / cells;
     }
 
     private static void load(float[] mid, float[] side, double[] window, int start, double[] re, double[] im) {
