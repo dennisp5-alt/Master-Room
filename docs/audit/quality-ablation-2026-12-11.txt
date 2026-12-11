@@ -1,0 +1,122 @@
+QUALITY ABLATION (Clean take, ask -14 LUFS; balance change level-matched, as in QualityAudit)
+ synthetic
+  default   default   LUFS -14.38 TP -1.35 LRA  5.0-> 3.7 PLR 14.8->13.0 crest 16.6->14.8 attack -0.77 dB corr 0.996->0.995 side(<120Hz) -41.3->-41.3 side(300-6k) -20.3->-20.0 mono -0.01->-0.02 bal +0.37->+0.48 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -1.74 low +0.17 lowmid +0.95 mid +0.24 presence -2.11 air -2.00  | comp 0.8/1.9 dB rides +0.0/-0.0 clip 2.5 dB on 0.05% limiter 0.23 avg 4.5 max | Fixed 5 spots, passed
+            note: Resonance control: up to 4.0 dB, active 17% of the song. Top-end clean-up: up to 4.0 dB, active 13%
+            note: Harshness: up to 3.0 dB on 12.1% of the song. Sibilance: up to 4.0 dB on 11.0%. Kick and bass peaks: up to 0.8 dB on 0.5%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.7 dB, Low mids (280 Hz) +0.3 dB, Presence (3.2 kHz) +0.1 dB, Air (above 9 kHz) -0.6 dB
+  cleanUpOff cleanUpOff LUFS -14.04 TP -1.05 LRA  5.0-> 4.0 PLR 14.8->13.0 crest 16.6->15.0 attack -0.81 dB corr 0.996->0.995 side(<120Hz) -41.3->-41.3 side(300-6k) -20.3->-20.0 mono -0.01->-0.02 bal +0.37->+0.49 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -1.86 low +0.12 lowmid +0.83 mid -0.47 presence -1.15 air -1.06  | comp 0.8/1.8 dB rides +0.0/-0.0 clip 3.0 dB on 0.06% limiter 0.04 avg 0.6 max | Passed, 1 borderline
+            note: Resonance control and top-end clean-up: off
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 0.5%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.5 dB, Low mids (280 Hz) +0.4 dB, Presence (3.2 kHz) -2.3 dB, Air (above 9 kHz) -1.9 dB
+  restOFF   restOFF   LUFS -14.04 TP -1.05 LRA  5.0-> 4.0 PLR 14.8->13.0 crest 16.6->15.0 attack -0.81 dB corr 0.996->0.995 side(<120Hz) -41.3->-41.3 side(300-6k) -20.3->-20.0 mono -0.01->-0.02 bal +0.37->+0.49 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -1.86 low +0.12 lowmid +0.83 mid -0.47 presence -1.15 air -1.06  | comp 0.8/1.8 dB rides +0.0/-0.0 clip 3.0 dB on 0.06% limiter 0.04 avg 0.6 max | Passed, 1 borderline
+            note: Resonance control and top-end clean-up: off (restoration off)
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 0.5%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.5 dB, Low mids (280 Hz) +0.4 dB, Presence (3.2 kHz) -2.3 dB, Air (above 9 kHz) -1.9 dB
+  conservative conservative LUFS -13.96 TP -1.04 LRA  5.0-> 3.8 PLR 14.8->12.9 crest 16.6->14.9 attack -0.89 dB corr 0.996->0.995 side(<120Hz) -41.3->-41.3 side(300-6k) -20.3->-20.0 mono -0.01->-0.02 bal +0.37->+0.49 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -1.76 low +0.22 lowmid +0.91 mid -0.12 presence -1.71 air -1.61  | comp 0.8/1.8 dB rides +0.0/-0.0 clip 3.6 dB on 0.07% limiter 0.14 avg 4.1 max | Fixed 4 spots, passed
+            note: Resonance control: up to 4.0 dB, active 17% of the song. Top-end clean-up: up to 4.0 dB, active 13%
+            note: Harshness: up to 1.5 dB on 11.8% of the song. Sibilance: up to 2.0 dB on 10.8%. Kick and bass peaks: up to 0.8 dB on 0.5%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.7 dB, Low mids (280 Hz) +0.3 dB, Presence (3.2 kHz) -1.1 dB, Air (above 9 kHz) -1.2 dB
+  protected protected LUFS -14.03 TP -1.07 LRA  5.0-> 4.0 PLR 14.8->13.0 crest 16.6->14.8 attack -0.97 dB corr 0.996->0.995 side(<120Hz) -41.3->-41.4 side(300-6k) -20.3->-20.1 mono -0.01->-0.01 bal +0.37->+0.44 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -1.39 low +0.09 lowmid +0.49 mid -0.22 presence -0.67 air -1.17  | comp 0.4/1.2 dB rides +0.0/-0.0 clip 2.1 dB on 0.04% limiter 0.08 avg 1.0 max | Passed
+            note: Resonance control and top-end clean-up: left out (already-mastered protection)
+            note: Applied after checking the result: Lows (below 90 Hz) -1.0 dB, Presence (3.2 kHz) -1.1 dB, Air (above 9 kHz) -2.0 dB
+ country(Fishin)
+  default   default   LUFS -14.01 TP -1.11 LRA  2.9-> 2.4 PLR 13.7->12.9 crest 15.9->14.9 attack +0.27 dB corr 0.702->0.741 side(<120Hz) -13.1->-15.8 side(300-6k)  -6.5-> -6.2 mono -0.77->-0.73 bal -0.17->-0.15 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.03 low +0.31 lowmid -1.17 mid +1.17 presence +0.86 air -1.08  | comp 0.6/1.3 dB rides +0.0/-0.0 clip 1.8 dB on 0.12% limiter 0.01 avg 2.1 max | Fixed 7 spots, passed
+            note: Resonance control: up to 4.0 dB, active 18% of the song. Top-end clean-up: up to 4.0 dB, active 77%
+            note: Harshness: up to 3.0 dB on 15.2% of the song. Sibilance: up to 4.0 dB on 10.4%. Kick and bass peaks: up to 0.8 dB on 11.4%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.5 dB, Low mids (280 Hz) -1.8 dB, Presence (3.2 kHz) +2.3 dB, Air (above 9 kHz) -1.0 dB, Bass centred below 100 Hz
+  cleanUpOff cleanUpOff LUFS -14.01 TP -1.02 LRA  2.9-> 2.5 PLR 13.7->13.0 crest 15.9->15.0 attack +0.25 dB corr 0.702->0.748 side(<120Hz) -13.1->-16.0 side(300-6k)  -6.5-> -6.4 mono -0.77->-0.70 bal -0.17->-0.15 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.11 low +0.24 lowmid -1.14 mid +0.94 presence +1.12 air -0.94  | comp 0.6/1.3 dB rides +0.0/-0.0 clip 1.7 dB on 0.12% limiter 0.01 avg 2.0 max | Fixed 6 spots, passed
+            note: Resonance control and top-end clean-up: off
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 11.4%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.9 dB, Low mids (280 Hz) -1.6 dB, Presence (3.2 kHz) +2.0 dB, Air (above 9 kHz) -2.0 dB, Bass centred below 100 Hz
+  restOFF   restOFF   LUFS -14.01 TP -1.02 LRA  2.9-> 2.5 PLR 13.7->13.0 crest 15.9->15.0 attack +0.25 dB corr 0.702->0.748 side(<120Hz) -13.1->-16.0 side(300-6k)  -6.5-> -6.4 mono -0.77->-0.70 bal -0.17->-0.15 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.11 low +0.24 lowmid -1.14 mid +0.94 presence +1.12 air -0.94  | comp 0.6/1.3 dB rides +0.0/-0.0 clip 1.7 dB on 0.12% limiter 0.01 avg 2.0 max | Fixed 6 spots, passed
+            note: Resonance control and top-end clean-up: off (restoration off)
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 11.4%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.9 dB, Low mids (280 Hz) -1.6 dB, Presence (3.2 kHz) +2.0 dB, Air (above 9 kHz) -2.0 dB, Bass centred below 100 Hz
+  conservative conservative LUFS -14.01 TP -1.12 LRA  2.9-> 2.4 PLR 13.7->12.9 crest 15.9->14.9 attack +0.25 dB corr 0.702->0.742 side(<120Hz) -13.1->-15.8 side(300-6k)  -6.5-> -6.2 mono -0.77->-0.72 bal -0.17->-0.15 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.02 low +0.30 lowmid -1.19 mid +1.11 presence +0.95 air -1.07  | comp 0.6/1.3 dB rides +0.0/-0.0 clip 1.8 dB on 0.12% limiter 0.01 avg 2.1 max | Fixed 7 spots, passed
+            note: Resonance control: up to 4.0 dB, active 18% of the song. Top-end clean-up: up to 4.0 dB, active 77%
+            note: Harshness: up to 1.5 dB on 15.2% of the song. Sibilance: up to 2.0 dB on 10.4%. Kick and bass peaks: up to 0.8 dB on 11.4%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.5 dB, Low mids (280 Hz) -1.8 dB, Presence (3.2 kHz) +2.2 dB, Air (above 9 kHz) -1.4 dB, Bass centred below 100 Hz
+  protected protected LUFS -14.00 TP -1.02 LRA  2.9-> 2.6 PLR 13.7->13.0 crest 15.9->15.1 attack +0.09 dB corr 0.702->0.735 side(<120Hz) -13.1->-15.6 side(300-6k)  -6.5-> -6.5 mono -0.77->-0.71 bal -0.17->-0.16 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +0.58 low +0.23 lowmid -0.61 mid +0.55 presence +0.58 air -1.08  | comp 0.3/0.8 dB rides +0.0/-0.0 clip 1.4 dB on 0.09% limiter 0.00 avg 1.5 max | Fixed 3 spots, passed
+            note: Resonance control and top-end clean-up: left out (already-mastered protection)
+            note: Applied after checking the result: Lows (below 90 Hz) +2.2 dB, Low mids (280 Hz) -0.8 dB, Presence (3.2 kHz) +1.2 dB, Air (above 9 kHz) -2.0 dB, Bass centred below 100 Hz
+ orchestra(Hungarian)
+  default   default   LUFS -13.93 TP -1.05 LRA  8.7-> 7.5 PLR 16.4->12.9 crest 20.0->16.3 attack -0.32 dB corr 0.687->0.711 side(<120Hz)  -5.1-> -8.7 side(300-6k)  -7.8-> -7.6 mono -0.69->-0.68 bal -1.38->-1.22 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +0.84 low +0.88 lowmid +0.60 mid -0.74 presence -0.68 air +0.90  | comp 0.7/2.4 dB rides +0.1/-0.0 clip 1.4 dB on 0.01% limiter 0.04 avg 2.7 max | Fixed 2 spots, passed
+            note: Resonance control: up to 2.5 dB, active 4% of the song. Top-end clean-up: up to 4.0 dB, active 96%
+            note: Harshness: up to 3.0 dB on 11.5% of the song. Sibilance: up to 2.8 dB on 3.5%. Kick and bass peaks: up to 0.8 dB on 17.3%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.9 dB, Low mids (280 Hz) +2.1 dB, Presence (3.2 kHz) -0.1 dB, Air (above 9 kHz) +2.3 dB, Bass centred below 100 Hz
+  cleanUpOff cleanUpOff LUFS -13.93 TP -1.05 LRA  8.7-> 7.5 PLR 16.4->12.9 crest 20.0->16.3 attack -0.34 dB corr 0.687->0.713 side(<120Hz)  -5.1-> -8.8 side(300-6k)  -7.8-> -7.6 mono -0.69->-0.67 bal -1.38->-1.22 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.14 low +0.98 lowmid +0.62 mid -0.80 presence -0.63 air +0.97  | comp 0.7/2.4 dB rides +0.1/-0.0 clip 1.4 dB on 0.01% limiter 0.04 avg 2.6 max | Fixed 2 spots, passed
+            note: Resonance control and top-end clean-up: off
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 17.3%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.9 dB, Low mids (280 Hz) +2.0 dB, Presence (3.2 kHz) -0.4 dB, Air (above 9 kHz) +2.4 dB, Bass centred below 100 Hz
+  restOFF   restOFF   LUFS -13.93 TP -1.05 LRA  8.7-> 7.5 PLR 16.4->12.9 crest 20.0->16.3 attack -0.34 dB corr 0.687->0.713 side(<120Hz)  -5.1-> -8.8 side(300-6k)  -7.8-> -7.6 mono -0.69->-0.67 bal -1.38->-1.22 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.14 low +0.98 lowmid +0.62 mid -0.80 presence -0.63 air +0.97  | comp 0.7/2.4 dB rides +0.1/-0.0 clip 1.4 dB on 0.01% limiter 0.04 avg 2.6 max | Fixed 2 spots, passed
+            note: Resonance control and top-end clean-up: off (restoration off)
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 17.3%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.9 dB, Low mids (280 Hz) +2.0 dB, Presence (3.2 kHz) -0.4 dB, Air (above 9 kHz) +2.4 dB, Bass centred below 100 Hz
+  conservative conservative LUFS -13.93 TP -1.05 LRA  8.7-> 7.5 PLR 16.4->12.9 crest 20.0->16.3 attack -0.32 dB corr 0.687->0.712 side(<120Hz)  -5.1-> -8.7 side(300-6k)  -7.8-> -7.6 mono -0.69->-0.68 bal -1.38->-1.22 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +0.83 low +0.87 lowmid +0.59 mid -0.74 presence -0.66 air +1.01  | comp 0.7/2.4 dB rides +0.1/-0.0 clip 1.4 dB on 0.01% limiter 0.04 avg 2.7 max | Fixed 2 spots, passed
+            note: Resonance control: up to 2.5 dB, active 4% of the song. Top-end clean-up: up to 4.0 dB, active 96%
+            note: Harshness: up to 1.5 dB on 11.5% of the song. Sibilance: up to 2.0 dB on 3.5%. Kick and bass peaks: up to 0.8 dB on 17.3%
+            note: Applied after checking the result: Lows (below 90 Hz) +2.9 dB, Low mids (280 Hz) +2.1 dB, Presence (3.2 kHz) -0.1 dB, Air (above 9 kHz) +2.5 dB, Bass centred below 100 Hz
+  protected protected LUFS -13.93 TP -1.05 LRA  8.7-> 8.0 PLR 16.4->12.9 crest 20.0->16.4 attack -0.18 dB corr 0.687->0.718 side(<120Hz)  -5.1-> -8.8 side(300-6k)  -7.8-> -7.7 mono -0.69->-0.63 bal -1.38->-1.24 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub +1.24 low +0.80 lowmid +0.18 mid -0.40 presence -0.19 air +0.91  | comp 0.3/1.9 dB rides +0.0/-0.0 clip 1.9 dB on 0.01% limiter 0.03 avg 2.6 max | Fixed 3 spots, passed
+            note: Resonance control and top-end clean-up: left out (already-mastered protection)
+            note: Applied after checking the result: Lows (below 90 Hz) +2.7 dB, Low mids (280 Hz) +1.0 dB, Air (above 9 kHz) +2.1 dB, Bass centred below 100 Hz
+ electronic(VibeAce)
+  default   default   LUFS -14.24 TP -2.42 LRA  4.2-> 2.3 PLR 16.8->11.8 crest 17.7->12.9 attack -0.02 dB corr 0.594->0.828 side(<120Hz)  -4.5-> -9.9 side(300-6k)  -6.7-> -6.3 mono -1.15->-0.54 bal -4.72->-2.85 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -2.36 low -1.41 lowmid -1.19 mid +1.35 presence +0.83 air +1.23  | comp 0.8/2.2 dB rides +0.0/-0.0 clip 1.1 dB on 0.09% limiter 0.31 avg 4.6 max | 1 spot may be audible
+            note: Resonance control: up to 4.0 dB, active 41% of the song. Top-end clean-up: up to 4.0 dB, active 47%
+            note: Harshness: up to 3.0 dB on 8.6% of the song. Sibilance: up to 4.0 dB on 7.0%. Kick and bass peaks: up to 0.8 dB on 20.8%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.5 dB, Low mids (280 Hz) -1.8 dB, Presence (3.2 kHz) +3.0 dB, Air (above 9 kHz) +2.7 dB, Bass centred below 100 Hz
+  cleanUpOff cleanUpOff LUFS -14.25 TP -2.45 LRA  4.2-> 2.3 PLR 16.8->11.8 crest 17.7->12.8 attack -0.05 dB corr 0.594->0.828 side(<120Hz)  -4.5-> -9.9 side(300-6k)  -6.7-> -6.3 mono -1.15->-0.54 bal -4.72->-2.82 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -2.57 low -1.67 lowmid -1.34 mid +1.05 presence +1.64 air +1.56  | comp 0.8/2.2 dB rides +0.0/-0.0 clip 1.1 dB on 0.08% limiter 0.32 avg 4.6 max | 1 spot may be audible
+            note: Resonance control and top-end clean-up: off
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 20.8%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.4 dB, Low mids (280 Hz) -1.8 dB, Presence (3.2 kHz) +1.9 dB, Air (above 9 kHz) +1.9 dB, Bass centred below 100 Hz
+  restOFF   restOFF   LUFS -14.25 TP -2.45 LRA  4.2-> 2.3 PLR 16.8->11.8 crest 17.7->12.8 attack -0.05 dB corr 0.594->0.828 side(<120Hz)  -4.5-> -9.9 side(300-6k)  -6.7-> -6.3 mono -1.15->-0.54 bal -4.72->-2.82 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -2.57 low -1.67 lowmid -1.34 mid +1.05 presence +1.64 air +1.56  | comp 0.8/2.2 dB rides +0.0/-0.0 clip 1.1 dB on 0.08% limiter 0.32 avg 4.6 max | 1 spot may be audible
+            note: Resonance control and top-end clean-up: off (restoration off)
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.8 dB on 20.8%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.4 dB, Low mids (280 Hz) -1.8 dB, Presence (3.2 kHz) +1.9 dB, Air (above 9 kHz) +1.9 dB, Bass centred below 100 Hz
+  conservative conservative LUFS -14.25 TP -2.50 LRA  4.2-> 2.2 PLR 16.8->11.7 crest 17.7->12.8 attack -0.01 dB corr 0.594->0.828 side(<120Hz)  -4.5-> -9.9 side(300-6k)  -6.7-> -6.3 mono -1.15->-0.54 bal -4.72->-2.84 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -2.53 low -1.57 lowmid -1.35 mid +1.28 presence +1.32 air +1.33  | comp 0.8/2.2 dB rides +0.0/-0.0 clip 1.3 dB on 0.08% limiter 0.35 avg 4.7 max | 1 spot may be audible
+            note: Resonance control: up to 4.0 dB, active 41% of the song. Top-end clean-up: up to 4.0 dB, active 47%
+            note: Harshness: up to 1.5 dB on 8.4% of the song. Sibilance: up to 2.0 dB on 6.9%. Kick and bass peaks: up to 0.8 dB on 20.8%
+            note: Applied after checking the result: Lows (below 90 Hz) -1.5 dB, Low mids (280 Hz) -1.8 dB, Presence (3.2 kHz) +2.8 dB, Air (above 9 kHz) +2.5 dB, Bass centred below 100 Hz
+  protected protected LUFS -14.25 TP -2.10 LRA  4.2-> 2.9 PLR 16.8->12.1 crest 17.7->13.2 attack -0.06 dB corr 0.594->0.824 side(<120Hz)  -4.5-> -9.8 side(300-6k)  -6.7-> -6.5 mono -1.15->-0.54 bal -4.72->-2.83 dB lag 0  0.0 s
+            balance change (dB, level-matched): sub -2.55 low -1.53 lowmid -1.14 mid +0.89 presence +1.43 air +1.39  | comp 0.3/1.5 dB rides +0.0/-0.0 clip 1.1 dB on 0.06% limiter 0.19 avg 4.2 max | 1 spot may be audible
+            note: Resonance control and top-end clean-up: left out (already-mastered protection)
+            note: Applied after checking the result: Lows (below 90 Hz) -1.2 dB, Low mids (280 Hz) -1.3 dB, Presence (3.2 kHz) +2.0 dB, Air (above 9 kHz) +2.1 dB, Bass centred below 100 Hz
+
+ 15 kHz tone (non-harmonic components below 20 kHz) by configuration, Clean take
+  default      non-harmonic below 20 kHz   -47.8 dB total, largest   -55.1 dB at 14906 Hz  | comp 0.52 dB avg
+            note: EQ: Lows (below 90 Hz) +2.0 dB, Low mids (280 Hz) +2.0 dB, Presence (3.2 kHz) -2.0 dB, Air (above 9 kHz) -2.0 dB
+            note: Resonance control: up to 0.0 dB, active 0% of the song. Top-end clean-up: up to 4.0 dB, active 8%
+            note: Harshness: up to 0.0 dB on 0.0% of the song. Sibilance: up to 0.0 dB on 0.0%. Kick and bass peaks: up to 0.0 dB on 0.0%
+  cleanUpOff   non-harmonic below 20 kHz   -87.0 dB total, largest  -120.7 dB at 281 Hz  | comp 0.52 dB avg
+            note: EQ: Lows (below 90 Hz) +2.0 dB, Low mids (280 Hz) +2.0 dB, Presence (3.2 kHz) -2.0 dB, Air (above 9 kHz) -2.0 dB
+            note: Resonance control and top-end clean-up: off
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.0 dB on 0.0%
+  restOFF      non-harmonic below 20 kHz   -87.0 dB total, largest  -120.7 dB at 281 Hz  | comp 0.52 dB avg
+            note: EQ: Lows (below 90 Hz) +2.0 dB, Low mids (280 Hz) +2.0 dB, Presence (3.2 kHz) -2.0 dB, Air (above 9 kHz) -2.0 dB
+            note: Resonance control and top-end clean-up: off (restoration off)
+            note: Harshness and sibilance: off (restoration off). Kick and bass peaks: up to 0.0 dB on 0.0%
+
+ Click repair on clean plucked and percussive synthetic material (any repair is a false positive)
+  nylon plucks 1 ms attack     clicks 0 dropouts 0 burst false
+  steel plucks 0.2 ms attack   clicks 5 dropouts 0 burst false
+  rimshots/sticks              clicks 0 dropouts 0 burst false
+  castanets 0.1 ms             clicks 0 dropouts 0 burst false
+QUALITY ABLATION DONE
