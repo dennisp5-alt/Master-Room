@@ -248,6 +248,15 @@ Diagnostic, read-only and non-destructive; not part of the mastering chain. Clea
 - **Metadata:** declared tags (including Suno), independently measured facts, and C2PA presence (detected, not verified) kept apart.
 - `ForensicsChecks` (CI gate): the reported 586/744/1324/1770/2355 Hz case (harmonics 4, 5, 9, 12, 16 of D3), steady interference, a fixed resonance, sine, white and pink noise, hum, hiss, mono, phase cancellation, clipping, 16/24-bit WAV, dither, 16-bit in a 24-bit container, upsampling, resampling, ultrasonic tone, FLAC tags, C2PA chunk, read-only guarantee and bounded time.
 
+**v0.9.2 refinements (review of 11 Dec 2026):**
+- **Bandwidth:** the *musical bandwidth* (a wall of 25 dB or more within about 1 kHz, down to 45 dB below the music) is reported separately from the *maximum detectable extent*. Faint energy above a wall (dither, noise, low ultrasonic content) no longer cancels the cutoff.
+- **Declared bit depth** comes from the original file's own header (WAV `fmt ` including WAVE_FORMAT_EXTENSIBLE valid bits; FLAC STREAMINFO), with the declared sample rate. MP3 is reported as lossy with no fixed bit depth. The original is read once as its first 4 MB and last 2 MB, held in memory only.
+- **Harmonics and resonances:** a peak on a harmonic that also sounds in the quietest moments with no harmonic note around it, or is far more persistent than the rest of its series, is flagged as a possible coinciding resonance and is not cleared as music. High confidence for a harmonic needs the time-frequency comb evidence and nothing against it, and is not given above 8 kHz. Resonances are never high confidence.
+- **Clipping:** *full-scale clipping* (flat runs at 0 dBFS) is reported separately from *flattened peaks below full scale* (possible earlier clipping, or a clipper or limiter: caution at most, never a confirmed defect).
+- **C2PA:** *No manifest detected*, *Inspection not supported* (the format, or container parts outside the inspected bytes), or *Manifest detected, not verified*.
+- The limits statement appears once (at the foot of the panel and of the copied report).
+- **Calibration:** `InspectorCalibration` (CI gate) scores each confidence level against labelled truth; see `docs/INSPECTOR_CALIBRATION.md` (synthetic corpus plus seven real recordings).
+
 ## Windows app (trial)
 
 `desktop/` builds Master Room for Windows from the same engine source as the phone (`app/src/main/java/.../engine`
