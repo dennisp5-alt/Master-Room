@@ -358,8 +358,9 @@ public final class Stems {
         StringBuilder note = new StringBuilder(NAMES[part]).append(" stem: ");
         if (clean) {
             CleanUp.Outcome c = new CleanUp.Outcome();
-            a = CleanUp.apply(a, c, part != VOCALS);
-            if (part != VOCALS) note.append(String.format(Locale.US, "resonance up to %.1f dB on %.0f%%, ", c.resonanceMaxDb, c.resonancePercent));
+            boolean res = part != VOCALS && CleanUp.RESONANCE_DEFAULT;
+            a = CleanUp.apply(a, c, res);
+            if (res) note.append(String.format(Locale.US, "resonance up to %.1f dB on %.0f%% of its duration, ", c.resonanceMaxDb, c.resonancePercent));
             note.append(String.format(Locale.US, "top-end clean-up up to %.1f dB on %.0f%%. ", c.swirlMaxDb, c.swirlPercent));
         }
         float[] mid = a.l, side = a.r;

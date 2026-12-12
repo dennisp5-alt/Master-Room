@@ -13,7 +13,10 @@ import java.util.Arrays;
  */
 final class CleanUp {
     static final class Outcome {
-        double resonanceMaxDb, resonancePercent, swirlMaxDb, swirlPercent;
+        /** resonancePercent: share of the song's duration (all analysis frames) with a cut deeper than 0.5 dB in any band.
+         *  Before v0.9.4 the numerator counted every frame but the denominator only loud ones, so it could pass 100%.
+         *  resonanceBandFramePercent: share of band-frames cut (how much of the spectrum-time area was touched). */
+        double resonanceMaxDb, resonancePercent, resonanceBandFramePercent, swirlMaxDb, swirlPercent;
         /** v0.9.4: share of would-be resonance frames left alone because the peak belonged to a harmonic series, and bands
          *  dropped because the behaviour did not recur often enough to be a fixed resonance. */
         double resonanceHarmonicPercent; int resonanceBandsDropped, resonanceBandsKept;
@@ -26,6 +29,13 @@ final class CleanUp {
     /** Comparison switches for tests: reproduce one earlier stage while keeping the rest current. */
     static final boolean LEGACY_NOISE = LEGACY || Boolean.getBoolean("masterroom.legacyNoise");
     static final boolean LEGACY_RESONANCE = LEGACY || Boolean.getBoolean("masterroom.legacyResonance");
+    /**
+     * v0.9.4: the resonance-control restoration stage is off by default. It has been shown to alter legitimate musical
+     * content and has not been shown to remove genuine ringing reliably (see ResonanceChecks). The implementation is kept
+     * for development and optional use: -Dmasterroom.resonanceControl=true or Engineer.Options.resonanceControl. Legacy
+     * comparison modes keep it on so they reproduce their releases exactly.
+     */
+    static final boolean RESONANCE_DEFAULT = LEGACY_RESONANCE || Boolean.getBoolean("masterroom.resonanceControl");
 
     // v0.9.3 swirl restraint. Specks are judged only where they could be heard, only when the song as a whole shows
     // far more of them than natural recordings do, and cuts move smoothly so a steady sound is never modulated.
@@ -369,7 +379,8 @@ final class CleanUp {
             if (any) active++;
         }
         out.resonanceMaxDb = max;
-        out.resonancePercent = 100.0 * active / Math.max(1, loud);
+        out.resonancePercent = 100.0 * active / Math.max(1, frames);
+        out.resonanceBandFramePercent = bandFramePercent(cut);
         return cut;
     }
 
@@ -474,10 +485,17 @@ final class CleanUp {
             if (any) active++;
         }
         out.resonanceMaxDb = max;
-        out.resonancePercent = 100.0 * active / Math.max(1, loudFrames);
+        out.resonancePercent = 100.0 * active / Math.max(1, frames);
+        out.resonanceBandFramePercent = bandFramePercent(cut);
         out.resonanceHarmonicPercent = candidate == 0 ? 0 : 100.0 * harmonicSkips / candidate;
         out.resonanceBandsKept = kept; out.resonanceBandsDropped = dropped;
         return cut;
+    }
+
+    private static double bandFramePercent(float[][] cut) {
+        long n = 0, on = 0;
+        for (float[] row : cut) for (float c : row) { n++; if (c > 0.5f) on++; }
+        return 100.0 * on / Math.max(1, n);
     }
 
     private static void shapeResonance(float[] cut, double[] centre, double hz, double[] gainDb) {

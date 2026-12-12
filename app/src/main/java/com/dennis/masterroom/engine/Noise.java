@@ -396,20 +396,50 @@ final class Noise {
     }
 
     // v0.9.4 restraint (default path; -Dmasterroom.legacyRestoration=true keeps v0.9.2/v0.9.3 behaviour).
-    static final double STRONG_TONE_DB = 10, MODERATE_TONE_DB = 6;          // cut with 4 or with 3 indicators
-    static final double JUMP = 7.94; // rise treated as music arriving (power ratio)
-    static final double SMOOTH_SECONDS = 0.08, OPEN_SECONDS = 0.03, DEADBAND_DB = 1.0;
+    static final double STRONG_TONE_DB = 10, MODERATE_TONE_DB = 6;          // cut with three or with two lines of evidence
+    // Notch width: +-2 bins at full depth. Wider or tapered profiles were measured and give equal or stronger
+    // hop-rate framing products (NoiseChecks / docs/RESTORATION_V094.md).
+    static final double[] NOTCH = {1, 1, 1};
+    static final double FLAT_DB = 3;   // within 3 dB of the floor: full cut, no movement (5 dB cut quiet music inside the notch harder)
+    static final double DEADBAND_DB = 1.0;
 
-    /** Indicators that a tone is interference rather than music; each is null when it cannot be measured. */
+    /**
+     * Indicators that a tone is interference rather than music; each is null when it cannot be measured.
+     * They are grouped into three independent lines of evidence, because two of them come from the same measurement:
+     *   gaps  - present in the real gaps AND steady there (both read from the gaps, so they count once);
+     *   pitch - its frequency does not move;
+     *   music - its level ignores the music's loudness changes.
+     * A tone is treated only when the gap line holds, at least one other line holds, and nothing speaks against it
+     * (absent in the gaps, a moving pitch, a level that follows the music, or membership of a harmonic series that is
+     * not the mains family). All three lines give the full cut; two give a moderate one.
+     */
     static final class Indicators {
         Boolean inGaps, fixedPitch, ignoresMusic, steadyInGaps;
-        boolean against;
-        int available() { int n = 0; for (Boolean b : new Boolean[]{inGaps, fixedPitch, ignoresMusic, steadyInGaps}) if (b != null) n++; return n; }
-        int yes() { int n = 0; for (Boolean b : new Boolean[]{inGaps, fixedPitch, ignoresMusic, steadyInGaps}) if (Boolean.TRUE.equals(b)) n++; return n; }
+        boolean against; String series;
+        Boolean gapLine() { return inGaps == null ? null : inGaps && Boolean.TRUE.equals(steadyInGaps); }
+        int lines() { int n = 0; if (Boolean.TRUE.equals(gapLine())) n++; if (Boolean.TRUE.equals(fixedPitch)) n++; if (Boolean.TRUE.equals(ignoresMusic)) n++; return n; }
+        boolean treat() { return !against && series == null && Boolean.TRUE.equals(gapLine()) && lines() >= 2; }
         String words() {
-            return String.format(Locale.US, "in gaps %s, fixed pitch %s, ignores the music %s, steady in gaps %s", w(inGaps), w(fixedPitch), w(ignoresMusic), w(steadyInGaps));
+            return String.format(Locale.US, "in gaps %s, steady in gaps %s, fixed pitch %s, ignores the music %s%s", w(inGaps), w(steadyInGaps), w(fixedPitch), w(ignoresMusic),
+                    series == null ? "" : ", " + series);
         }
         private static String w(Boolean b) { return b == null ? "unmeasurable" : b ? "yes" : "no"; }
+    }
+
+    /** "part of a harmonic series on X Hz" if another found tone stands in a simple ratio to t (not the mains family). */
+    static String series(double t, List<Double> tones) {
+        for (double o : tones) {
+            if (Math.abs(o - t) < 1) continue;
+            for (int n = 1; n <= 8; n++) for (int m = n + 1; m <= 8; m++) {
+                double lo = Math.min(o, t), hi = Math.max(o, t);
+                if (Math.abs(hi / lo - (double) m / n) > 0.003 * m / n) continue;
+                double f0 = lo / n;
+                if (f0 < 40) continue;
+                boolean mains = Math.abs(f0 / 50 - Math.round(f0 / 50)) < 0.01 || Math.abs(f0 / 60 - Math.round(f0 / 60)) < 0.01;
+                if (!mains) return String.format(Locale.US, "part of a harmonic series on %s", Finding.hz(f0));
+            }
+        }
+        return null;
     }
 
     static Indicators indicators(double t, Audio a) {
@@ -425,8 +455,9 @@ final class Noise {
     }
 
     /**
-     * v0.9.4: a steady narrow tone is treated only with at least three independent indicators of interference and
-     * none against it. A tone that cannot be judged (no gaps, music that never moves) is reported and left alone.
+     * v0.9.4: a steady narrow tone is treated only with enough independent evidence of interference and nothing
+     * against it (see Indicators). A tone that cannot be judged (no gaps, music that never moves) is reported and left
+     * alone.
      * Returns the number of tones kept.
      */
     static int restrain(Finding f, Audio a) {
@@ -434,14 +465,22 @@ final class Noise {
         int size = (f.treat.length - 1) * 2;
         double hz = (double) a.rate / size;
         List<Double> keep = new ArrayList<>();
-        for (double t : f.tonesHz) {
+        List<Double> all = new ArrayList<>(f.tonesHz);
+        for (double t : all) {
             Indicators x = indicators(t, a);
+            x.series = series(t, all);
             int k = (int) Math.round(t / hz);
-            if (!x.against && x.available() >= 3 && x.yes() >= 3) {
+            if (x.treat()) {
                 keep.add(t);
-                double most = x.yes() == 4 ? STRONG_TONE_DB : MODERATE_TONE_DB;
+                double most = x.lines() == 3 ? STRONG_TONE_DB : MODERATE_TONE_DB;
                 // never stronger than an earlier judgement (adaptive modes) already allowed
-                for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && f.treat[k + j] && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) f.maxCut[k + j] = Math.min(f.maxCut[k + j], most);
+                double ceiling = f.maxCut[k];
+                for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) { f.treat[k + j] = false; f.maxCut[k + j] = 0; }
+                for (int j = -(NOTCH.length - 1); j <= NOTCH.length - 1; j++) {
+                    int b = k + j;
+                    if (b <= 0 || b >= f.treat.length || (f.hiss && b * hz >= HISS_FROM_HZ)) continue;
+                    f.treat[b] = true; f.maxCut[b] = Math.max(f.maxCut[b], Math.min(ceiling, most) * NOTCH[Math.abs(j)]);
+                }
                 continue;
             }
             for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) { f.treat[k + j] = false; f.maxCut[k + j] = 0; }
@@ -467,8 +506,7 @@ final class Noise {
         double[] re = new double[size], im = new double[size], cut = new double[bins], power = new double[bins];
         float[] outMid = new float[size], outSide = new float[size];
         double fall = Math.exp(-(double) hop / (RELEASE_SECONDS * a.rate));
-        double smooth = Math.exp(-(double) hop / (SMOOTH_SECONDS * a.rate)), open = Math.exp(-(double) hop / (OPEN_SECONDS * a.rate));
-        double[] level = new double[bins], target = new double[bins];
+        double[] target = new double[bins];
         boolean legacy = CleanUp.LEGACY_NOISE;
         double most = 0;
         for (int t = 0; t < frames; t++) {
@@ -489,17 +527,16 @@ final class Noise {
                 if (!f.treat[k]) continue;
                 double near = (power[k - 1] + 2 * power[k] + power[k + 1]) / 4;
                 if (!legacy) {
-                    // v0.9.4: judge against a smoothed level, ignore small changes (hysteresis), and move the gain at a
-                    // limited rate both ways, so a steady sound is never gain-modulated frame by frame.
-                    // A large move (music arriving or stopping, more than 9 dB) is followed at once; the gain ramps
-                    // below then shape the change. Every smaller movement is smoothed, so the random fluctuation of
-                    // noise around a steady tone cannot chatter the gain.
-                    level[k] = t == 0 || near > level[k] * JUMP || near * JUMP < level[k] ? near : level[k] * smooth + near * (1 - smooth);
-                    double above = 10 * Math.log10(Math.max(1e-20, level[k]) / Math.max(1e-20, f.floor[k]));
-                    double wanted = f.maxCut[k] * Math.max(0, Math.min(1, 1 - above / OPEN_ABOVE_DB));
-                    if (Math.abs(wanted - target[k]) >= DEADBAND_DB || wanted == 0) target[k] = wanted;
-                    // Clear music (no cut wanted at all) opens at once, as before; partial openings move at a limited rate.
-                    cut[k] = target[k] > cut[k] ? cut[k] + (target[k] - cut[k]) * (1 - fall) : target[k] == 0 ? 0 : cut[k] + (target[k] - cut[k]) * (1 - open);
+                    // v0.9.4 gain law. Within FLAT_DB of the floor the frequency holds only the interference, so the full
+                    // cut applies and noise fluctuating around the tone cannot move the gain. Above that the cut eases
+                    // off and is fully open 12 dB up. Changes smaller than DEADBAND_DB are ignored (hysteresis). Music
+                    // arriving opens the frequency at once; the cut returns over RELEASE_SECONDS. (A smoothed level
+                    // estimate was tried and removed: it added collateral change to the music near the whine without
+                    // improving gain stability.)
+                    double above = 10 * Math.log10(Math.max(1e-20, near) / Math.max(1e-20, f.floor[k]));
+                    double wanted = f.maxCut[k] * Math.max(0, Math.min(1, 1 - (above - FLAT_DB) / (OPEN_ABOVE_DB - FLAT_DB)));
+                    if (Math.abs(wanted - target[k]) >= DEADBAND_DB || wanted == 0 || wanted == f.maxCut[k]) target[k] = wanted;
+                    cut[k] = target[k] > cut[k] ? cut[k] + (target[k] - cut[k]) * (1 - fall) : target[k];
                     most = Math.max(most, cut[k]);
                     if (cut[k] > 0.01) {
                         double g = Math.pow(10, -cut[k] / 20);

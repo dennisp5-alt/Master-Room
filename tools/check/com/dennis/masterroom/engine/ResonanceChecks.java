@@ -53,6 +53,8 @@ public final class ResonanceChecks {
             for (File f : fs) { Audio x = Wav.read(f); Out o = run(x, 0); print(f.getName().substring(0, Math.min(44, f.getName().length())), o); }
         }
         if (!CleanUp.LEGACY_RESONANCE) {
+            check("resonance-control restoration is off by default (engine and stems)", !new Engineer.Options().resonanceControl && !CleanUp.RESONANCE_DEFAULT
+                    || Boolean.getBoolean("masterroom.resonanceControl"), "Options.resonanceControl=" + new Engineer.Options().resonanceControl);
             check("melodies and harmony: no cut beyond 0.5 dB anywhere", m1.change < 0.5 && m2.change < 0.5 && m3.change < 0.5,
                     String.format("%.2f / %.2f / %.2f dB largest band change", m1.change, m2.change, m3.change));
             System.out.println("  NOTE  transient ringing reduced by 1 dB or more in " + reduced + " of 3 cases. Neither v0.9.3 nor v0.9.4 removes this"

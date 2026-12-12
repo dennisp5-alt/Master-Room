@@ -95,7 +95,9 @@ public final class Engineer {
         /** Resonance control and top-end clean-up. Off leaves those two stages out. */
         public boolean cleanUp = true;
         /** v0.9.4 independent test controls (default on): isolate each restoration processor in tests. */
-        public boolean noiseReduction = true, resonanceControl = true, topEndCleanUp = true;
+        public boolean noiseReduction = true, topEndCleanUp = true;
+        /** v0.9.4: off by default (see CleanUp.RESONANCE_DEFAULT); on only for testing, optional use or legacy comparison. */
+        public boolean resonanceControl = CleanUp.RESONANCE_DEFAULT;
         /** The vocals and the rest were already treated on their own, so the mix is left alone. */
         public boolean fromStems;
         /** What was done to the stems, for the session sheet. */
@@ -342,8 +344,10 @@ public final class Engineer {
             CleanUp.Outcome c = new CleanUp.Outcome();
             Audio dry = mode.adaptive() ? clean : null;
             clean = CleanUp.apply(clean, c, options.resonanceControl, options.topEndCleanUp);
-            s.notes.add(String.format(Locale.US, "Resonance control: up to %.1f dB, active %.0f%% of the song. Top-end clean-up: up to %.1f dB, active %.0f%%",
-                    c.resonanceMaxDb, c.resonancePercent, c.swirlMaxDb, c.swirlPercent));
+            String res = options.resonanceControl
+                    ? String.format(Locale.US, "Resonance control: up to %.1f dB, active %.0f%% of the song's duration (%.1f%% of band-time).", c.resonanceMaxDb, c.resonancePercent, c.resonanceBandFramePercent)
+                    : "Resonance control: off (default; not yet shown to help).";
+            s.notes.add(String.format(Locale.US, "%s Top-end clean-up: up to %.1f dB, active %.0f%%", res, c.swirlMaxDb, c.swirlPercent));
             if (dry != null) s.notes.add(Restore.blend(dry, clean, Math.min(1, mode.strength()), mode != Restoration.INTENSIVE));
         } else if (options.cleanUp) {
             s.notes.add("Resonance control and top-end clean-up: off (restoration off)");
