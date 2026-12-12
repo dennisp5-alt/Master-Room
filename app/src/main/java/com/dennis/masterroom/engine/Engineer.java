@@ -94,6 +94,8 @@ public final class Engineer {
     public static final class Options {
         /** Resonance control and top-end clean-up. Off leaves those two stages out. */
         public boolean cleanUp = true;
+        /** v0.9.4 independent test controls (default on): isolate each restoration processor in tests. */
+        public boolean noiseReduction = true, resonanceControl = true, topEndCleanUp = true;
         /** The vocals and the rest were already treated on their own, so the mix is left alone. */
         public boolean fromStems;
         /** What was done to the stems, for the session sheet. */
@@ -322,7 +324,8 @@ public final class Engineer {
         Restoration mode = options.cleanUp ? options.restoration : Restoration.OFF;
         if (mode.adaptive()) s.notes.add("Restoration: " + mode.words);
         if (mode.adaptive() && noise.found()) Noise.judge(noise, clean, clean.rate, mode.threshold(), mode.strength());
-        if (noise.found() && options.cleanUp && !s.protect && mode != Restoration.OFF) {
+        if (!CleanUp.LEGACY_NOISE && noise.found()) Noise.restrain(noise, clean);   // v0.9.4: evidence before treatment, every mode
+        if (noise.found() && options.cleanUp && options.noiseReduction && !s.protect && mode != Restoration.OFF) {
             Noise.apply(clean, noise);
             s.noise = noise.describe() + String.format(Locale.US, ". Eased by up to %.0f dB in quiet moments", noise.most);
         } else {
@@ -338,7 +341,7 @@ public final class Engineer {
             p.at("Cleaning up resonances and swirl", 5);
             CleanUp.Outcome c = new CleanUp.Outcome();
             Audio dry = mode.adaptive() ? clean : null;
-            clean = CleanUp.apply(clean, c);
+            clean = CleanUp.apply(clean, c, options.resonanceControl, options.topEndCleanUp);
             s.notes.add(String.format(Locale.US, "Resonance control: up to %.1f dB, active %.0f%% of the song. Top-end clean-up: up to %.1f dB, active %.0f%%",
                     c.resonanceMaxDb, c.resonancePercent, c.swirlMaxDb, c.swirlPercent));
             if (dry != null) s.notes.add(Restore.blend(dry, clean, Math.min(1, mode.strength()), mode != Restoration.INTENSIVE));

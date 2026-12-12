@@ -3,7 +3,7 @@ name: Master Room trial APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output', 'feature/v0.9.2-forensics-inspector', 'feature/v0.9.3-restoration-restraint']
+    branches: [main, 'design/studio-console-premium-v1', 'design/studio-console-v2-compact', 'fix/master-room-complete-stability', 'feature/v0.9-professional-output', 'feature/v0.9.2-forensics-inspector', 'feature/v0.9.3-restoration-restraint', 'feature/v0.9.4-restoration-evidence']
   pull_request:
     branches: [main]
 
@@ -119,6 +119,12 @@ jobs:
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.RestorationChecks | tee restoration.txt
           grep -q "RESTORATION CHECKS PASSED" restoration.txt
           java -Xmx3g -Dmasterroom.legacyRestoration=true -cp build/host com.dennis.masterroom.engine.RestorationChecks | tee restoration-legacy.txt
+          # v0.9.4: noise reduction and resonance control, each alone, against the v0.9.3 stages
+          javac -nowarn -encoding UTF-8 -cp build/host -d build/host tools/check/com/dennis/masterroom/engine/NoiseChecks.java tools/check/com/dennis/masterroom/engine/ResonanceChecks.java
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.NoiseChecks | tee noise.txt
+          java -Xmx3g -Dmasterroom.legacyNoise=true -cp build/host com.dennis.masterroom.engine.NoiseChecks | tee noise-v093.txt
+          java -Xmx3g -cp build/host com.dennis.masterroom.engine.ResonanceChecks | tee resonance.txt
+          java -Xmx3g -Dmasterroom.legacyResonance=true -cp build/host com.dennis.masterroom.engine.ResonanceChecks | tee resonance-v093.txt
       - name: Clean, Warm and Punch PCM-identical to v0.8.8 (legacy restoration mode)
         run: |
           # v0.8.8 = the last commit of fix/master-room-complete-stability before v0.9 (4108c9d).
@@ -144,7 +150,7 @@ jobs:
         run: bash tools/fetch_fonts.sh
       - name: Build APK and lint
         # v0.9.3 is validated headless first (owner brief): no APK until the DSP results are accepted.
-        if: github.ref_name != 'feature/v0.9.3-restoration-restraint'
+        if: github.ref_name != 'feature/v0.9.3-restoration-restraint' && github.ref_name != 'feature/v0.9.4-restoration-evidence'
         run: ./gradlew --no-daemon assembleDebug lintDebug
       - uses: actions/upload-artifact@v4
         if: always()
@@ -153,7 +159,7 @@ jobs:
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
-        if: github.ref_name != 'feature/v0.9.3-restoration-restraint'
+        if: github.ref_name != 'feature/v0.9.3-restoration-restraint' && github.ref_name != 'feature/v0.9.4-restoration-evidence'
         with:
           name: MasterRoom-trial-APK
           path: app/build/outputs/apk/debug/*.apk

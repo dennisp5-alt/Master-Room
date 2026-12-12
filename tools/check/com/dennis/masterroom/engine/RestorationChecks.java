@@ -25,7 +25,7 @@ public final class RestorationChecks {
 
     public static void main(String[] a) throws Exception {
         Locale.setDefault(Locale.US);
-        System.out.println("RESTORATION CHECKS  " + (CleanUp.LEGACY ? "[LEGACY v0.9.2 behaviour]" : "[v0.9.3]"));
+        System.out.println("RESTORATION CHECKS  " + (CleanUp.LEGACY ? "[LEGACY v0.9.2 behaviour]" : "[v0.9.3+]"));
         swirl(a.length > 0 ? new File(a[0]) : null);
         clicks(a.length > 0 ? new File(a[0]) : null);
         System.out.println(failures == 0 ? "RESTORATION CHECKS PASSED" : "RESTORATION CHECKS: " + failures + " FAILED");

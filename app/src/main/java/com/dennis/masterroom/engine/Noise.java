@@ -288,6 +288,8 @@ final class Noise {
         double freqSpreadHz = Double.NaN, followsMusic, quietSpreadDb = Double.NaN;
         /** In the quietest tenth of the song: the tone's level against everything else there (dB); NaN when unmeasurable. */
         double gapShareDb = Double.NaN, gapLevelDb = Double.NaN;
+        /** v0.9.4: how far the quietest tenth sits below the median level (dB), and how much the music's level moves (dB). */
+        double gapDepthDb = Double.NaN, wideSpreadDb = Double.NaN;
         int blocks;
         /** Present in the gaps (it carries on when the music stops), absent (it stops with the music), or neither. */
         boolean presentInGaps() { return !Double.isNaN(gapShareDb) && gapShareDb >= -10 && gapLevelDb > -100; }
@@ -314,6 +316,8 @@ final class Noise {
         }
         double[] order = wide.clone(); Arrays.sort(order);
         double quietLine = order[Math.max(0, blocks / 10)];
+        b.gapDepthDb = order[blocks / 2] - quietLine;
+        b.wideSpreadDb = spread(wide, blocks);
         // Pitch spread: phase advance between neighbouring blocks where the tone carries most of the energy.
         double[] dev = new double[blocks]; int d = 0;
         for (int k = 1; k < blocks; k++) {
@@ -391,6 +395,62 @@ final class Noise {
         return String.join(", ", w);
     }
 
+    // v0.9.4 restraint (default path; -Dmasterroom.legacyRestoration=true keeps v0.9.2/v0.9.3 behaviour).
+    static final double STRONG_TONE_DB = 10, MODERATE_TONE_DB = 6;          // cut with 4 or with 3 indicators
+    static final double JUMP = 7.94; // rise treated as music arriving (power ratio)
+    static final double SMOOTH_SECONDS = 0.08, OPEN_SECONDS = 0.03, DEADBAND_DB = 1.0;
+
+    /** Indicators that a tone is interference rather than music; each is null when it cannot be measured. */
+    static final class Indicators {
+        Boolean inGaps, fixedPitch, ignoresMusic, steadyInGaps;
+        boolean against;
+        int available() { int n = 0; for (Boolean b : new Boolean[]{inGaps, fixedPitch, ignoresMusic, steadyInGaps}) if (b != null) n++; return n; }
+        int yes() { int n = 0; for (Boolean b : new Boolean[]{inGaps, fixedPitch, ignoresMusic, steadyInGaps}) if (Boolean.TRUE.equals(b)) n++; return n; }
+        String words() {
+            return String.format(Locale.US, "in gaps %s, fixed pitch %s, ignores the music %s, steady in gaps %s", w(inGaps), w(fixedPitch), w(ignoresMusic), w(steadyInGaps));
+        }
+        private static String w(Boolean b) { return b == null ? "unmeasurable" : b ? "yes" : "no"; }
+    }
+
+    static Indicators indicators(double t, Audio a) {
+        Behaviour b = behaviour(t, a);
+        Indicators x = new Indicators();
+        boolean gaps = !Double.isNaN(b.gapDepthDb) && b.gapDepthDb >= 10;          // the music really drops away somewhere
+        boolean varies = !Double.isNaN(b.wideSpreadDb) && b.wideSpreadDb >= 3;     // the music's level really moves
+        if (gaps) { x.inGaps = b.presentInGaps(); x.steadyInGaps = b.presentInGaps() && !Double.isNaN(b.quietSpreadDb) ? b.quietSpreadDb < 3 : Boolean.FALSE; }
+        if (!Double.isNaN(b.freqSpreadHz)) x.fixedPitch = b.freqSpreadHz < 0.15;
+        if (varies) x.ignoresMusic = Math.abs(b.followsMusic) < 0.3;
+        x.against = (gaps && b.absentInGaps()) || (!Double.isNaN(b.freqSpreadHz) && b.freqSpreadHz > 0.5) || (varies && b.followsMusic > 0.6);
+        return x;
+    }
+
+    /**
+     * v0.9.4: a steady narrow tone is treated only with at least three independent indicators of interference and
+     * none against it. A tone that cannot be judged (no gaps, music that never moves) is reported and left alone.
+     * Returns the number of tones kept.
+     */
+    static int restrain(Finding f, Audio a) {
+        if (f.treat == null || f.tonesHz.isEmpty()) return 0;
+        int size = (f.treat.length - 1) * 2;
+        double hz = (double) a.rate / size;
+        List<Double> keep = new ArrayList<>();
+        for (double t : f.tonesHz) {
+            Indicators x = indicators(t, a);
+            int k = (int) Math.round(t / hz);
+            if (!x.against && x.available() >= 3 && x.yes() >= 3) {
+                keep.add(t);
+                double most = x.yes() == 4 ? STRONG_TONE_DB : MODERATE_TONE_DB;
+                // never stronger than an earlier judgement (adaptive modes) already allowed
+                for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && f.treat[k + j] && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) f.maxCut[k + j] = Math.min(f.maxCut[k + j], most);
+                continue;
+            }
+            for (int j = -2; j <= 2; j++) if (k + j > 0 && k + j < f.treat.length && !(f.hiss && (k + j) * hz >= HISS_FROM_HZ)) { f.treat[k + j] = false; f.maxCut[k + j] = 0; }
+            f.uncertain.add(String.format(Locale.US, "tone at %s (%s)", Finding.hz(t), x.words()));
+        }
+        f.tonesHz.clear(); f.tonesHz.addAll(keep);
+        return keep.size();
+    }
+
     /** Eases noise down where it lies, in place. */
     static void apply(Audio a, Finding f) {
         if (!f.found()) return;
@@ -407,6 +467,9 @@ final class Noise {
         double[] re = new double[size], im = new double[size], cut = new double[bins], power = new double[bins];
         float[] outMid = new float[size], outSide = new float[size];
         double fall = Math.exp(-(double) hop / (RELEASE_SECONDS * a.rate));
+        double smooth = Math.exp(-(double) hop / (SMOOTH_SECONDS * a.rate)), open = Math.exp(-(double) hop / (OPEN_SECONDS * a.rate));
+        double[] level = new double[bins], target = new double[bins];
+        boolean legacy = CleanUp.LEGACY_NOISE;
         double most = 0;
         for (int t = 0; t < frames; t++) {
             if (t % 256 == 0) Engineer.checkStop();
@@ -425,6 +488,26 @@ final class Noise {
             for (int k = 1; k < bins - 1; k++) {
                 if (!f.treat[k]) continue;
                 double near = (power[k - 1] + 2 * power[k] + power[k + 1]) / 4;
+                if (!legacy) {
+                    // v0.9.4: judge against a smoothed level, ignore small changes (hysteresis), and move the gain at a
+                    // limited rate both ways, so a steady sound is never gain-modulated frame by frame.
+                    // A large move (music arriving or stopping, more than 9 dB) is followed at once; the gain ramps
+                    // below then shape the change. Every smaller movement is smoothed, so the random fluctuation of
+                    // noise around a steady tone cannot chatter the gain.
+                    level[k] = t == 0 || near > level[k] * JUMP || near * JUMP < level[k] ? near : level[k] * smooth + near * (1 - smooth);
+                    double above = 10 * Math.log10(Math.max(1e-20, level[k]) / Math.max(1e-20, f.floor[k]));
+                    double wanted = f.maxCut[k] * Math.max(0, Math.min(1, 1 - above / OPEN_ABOVE_DB));
+                    if (Math.abs(wanted - target[k]) >= DEADBAND_DB || wanted == 0) target[k] = wanted;
+                    // Clear music (no cut wanted at all) opens at once, as before; partial openings move at a limited rate.
+                    cut[k] = target[k] > cut[k] ? cut[k] + (target[k] - cut[k]) * (1 - fall) : target[k] == 0 ? 0 : cut[k] + (target[k] - cut[k]) * (1 - open);
+                    most = Math.max(most, cut[k]);
+                    if (cut[k] > 0.01) {
+                        double g = Math.pow(10, -cut[k] / 20);
+                        int m = size - k;
+                        re[k] *= g; im[k] *= g; re[m] *= g; im[m] *= g;
+                    }
+                    continue;
+                }
                 double above = 10 * Math.log10(Math.max(1e-20, near) / Math.max(1e-20, f.floor[k]));
                 double wanted = f.maxCut[k] * Math.max(0, Math.min(1, 1 - above / OPEN_ABOVE_DB));
                 // Music arriving opens the frequency at once; noise is eased down gradually behind it.

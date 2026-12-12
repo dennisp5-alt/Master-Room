@@ -14,12 +14,18 @@ import java.util.Arrays;
 final class CleanUp {
     static final class Outcome {
         double resonanceMaxDb, resonancePercent, swirlMaxDb, swirlPercent;
+        /** v0.9.4: share of would-be resonance frames left alone because the peak belonged to a harmonic series, and bands
+         *  dropped because the behaviour did not recur often enough to be a fixed resonance. */
+        double resonanceHarmonicPercent; int resonanceBandsDropped, resonanceBandsKept;
         /** v0.9.3: how strongly the song shows isolated top-end specks (0 = like natural music, 1 = clear swirl). */
         double swirlEvidence, swirlConfidence;
     }
 
     /** v0.9.3 regression switch: -Dmasterroom.legacyRestoration=true restores the v0.9.2 behaviour exactly. */
     static final boolean LEGACY = Boolean.getBoolean("masterroom.legacyRestoration");
+    /** Comparison switches for tests: reproduce one earlier stage while keeping the rest current. */
+    static final boolean LEGACY_NOISE = LEGACY || Boolean.getBoolean("masterroom.legacyNoise");
+    static final boolean LEGACY_RESONANCE = LEGACY || Boolean.getBoolean("masterroom.legacyResonance");
 
     // v0.9.3 swirl restraint. Specks are judged only where they could be heard, only when the song as a whole shows
     // far more of them than natural recordings do, and cuts move smoothly so a steady sound is never modulated.
@@ -43,7 +49,11 @@ final class CleanUp {
     static Audio apply(Audio in, Outcome out) { return apply(in, out, true); }
 
     /** A voice on its own is all narrow peaks by nature, so its stem skips the resonance half. */
-    static Audio apply(Audio in, Outcome out, boolean resonances) {
+    static Audio apply(Audio in, Outcome out, boolean resonances) { return apply(in, out, resonances, true); }
+
+    /** v0.9.4: either half can be left out (test controls). With both off the audio is returned untouched. */
+    static Audio apply(Audio in, Outcome out, boolean resonances, boolean swirl) {
+        if (!resonances && !swirl) return in;
         int n = in.frames(), rate = in.rate;
         float[] mid = in.l, side = in.r;
         for (int i = 0; i < n; i++) {
@@ -72,7 +82,7 @@ final class CleanUp {
 
         int first = (int) Math.ceil(SWIRL_FROM_HZ / hz), last = Math.min(size / 2 - 2, (int) Math.floor(Math.min(SWIRL_TO_HZ, rate * 0.45) / hz));
         double confidence = 1;
-        if (!LEGACY) {
+        if (!LEGACY && swirl) {
             out.swirlEvidence = swirlEvidence(mid, side, window, fft, frames, hop, first, last);
             confidence = Math.max(0, Math.min(1, (out.swirlEvidence - EVIDENCE_NATURAL) / (EVIDENCE_CLEAR - EVIDENCE_NATURAL)));
             out.swirlConfidence = confidence;
@@ -107,7 +117,9 @@ final class CleanUp {
             boolean hit = top[at] > 2.5 * Math.max(1e-12, line[SPAN / 2]);
             Arrays.fill(cuts, 0);
             boolean any = false;
-            if (!LEGACY) {
+            if (!swirl) {
+                // swirl half switched off for testing: resonance cuts only
+            } else if (!LEGACY) {
                 if (top[at] > 1e-9) loudFrames++;
                 double peak = restrained(power, at, first, last, hit, confidence, speck, env, release, cuts, line, gainDb);
                 if (peak > 0.5) swirlFrames++;
@@ -270,6 +282,10 @@ final class CleanUp {
         int bands = from.length, size = window.length;
         float[][] level = new float[frames][bands];
         double[] re = new double[size], im = new double[size], total = new double[frames];
+        boolean restrained = !LEGACY_RESONANCE;
+        boolean[][] harmonic = restrained ? new boolean[frames][bands] : null;
+        double[] pw = restrained ? new double[size / 2 + 1] : null;
+        double hzBin = (double) rate / size;
         for (int t = 0; t < frames; t++) {
             if (t % 256 == 0) Engineer.checkStop();
             load(mid, side, window, t * hop - size, re, im);
@@ -312,6 +328,26 @@ final class CleanUp {
             Arrays.sort(line, 0, c);
             normal[b] = line[(int) (c * 0.5)];
         }
+        if (restrained) {
+            // Harmonic test for every frame and band that could become a candidate (second pass, candidates only).
+            for (int t = 1; t < frames - 1; t++) {
+                if (t % 256 == 0) Engineer.checkStop();
+                if (total[t] <= gate) continue;
+                boolean loaded = false;
+                for (int b = 0; b < bands; b++) {
+                    double x = Math.min(excess[t - 1][b], Math.min(excess[t][b], excess[t + 1][b])) - normal[b];
+                    if (x <= (centre[b] < 1000 ? 18 : 16) - RES_HOLD_DB) continue;
+                    if (!loaded) {
+                        load(mid, side, window, t * hop - size, re, im);
+                        fft.forward(re, im);
+                        for (int k = 0; k <= size / 2; k++) { int m = (size - k) % size; pw[k] = re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]; }
+                        loaded = true;
+                    }
+                    harmonic[t][b] = harmonicPeak(pw, from[b], to[b], hzBin, rate);
+                }
+            }
+            return restrainedResonance(level, excess, normal, total, gate, harmonic, centre, frames, bands, hop, rate, out);
+        }
         // It has to hold for three frames, about 30 ms. A drum hit does not ring.
         float[][] cut = new float[frames][bands];
         double fall = Math.exp(-(double) hop / (0.15 * rate));
@@ -334,6 +370,113 @@ final class CleanUp {
         }
         out.resonanceMaxDb = max;
         out.resonancePercent = 100.0 * active / Math.max(1, loud);
+        return cut;
+    }
+
+    // v0.9.4 resonance restraint
+    static final double RES_HOLD_DB = 3;            // a cut that has started continues until the excess falls 3 dB below the start line
+    static final double RES_ATTACK_DB = 1.0;        // per frame (about 11 ms): a cut grows over several frames, never at once
+    static final int RES_EPISODES = 3;              // a fixed resonance recurs; one musical moment does not
+    static final double RES_EPISODE_GAP_S = 0.5;
+    static final double PARTNER_TOL = 0.015, PARTNER_DB = 10;
+
+    /**
+     * True when the strongest peak in bins [lo, hi] belongs to a harmonic series: for some n (1..16) the frequency
+     * f/n has at least two other members present as clear spectral peaks (neighbours n+-1, n+-2, or any of the first ten). A note's partial
+     * is part of what an instrument is meant to sound like, so it is never treated as a resonance.
+     */
+    static boolean harmonicPeak(double[] pw, int lo, int hi, double hz, int rate) {
+        int k0 = lo; for (int k = lo; k <= hi && k < pw.length; k++) if (pw[k] > pw[k0]) k0 = k;
+        if (k0 <= 0 || k0 >= pw.length - 1) return false;
+        double a = pw[k0 - 1], b = pw[k0], c = pw[k0 + 1], den = a - 2 * b + c;
+        double f = (k0 + (den == 0 ? 0 : 0.5 * (a - c) / den)) * hz;
+        for (int n = 1; n <= 16; n++) {
+            double f0 = f / n;
+            if (f0 < 50) break;
+            int partners = 0;
+            // neighbouring members of the series first (they carry the most weight for a high partial), then the lowest
+            int[] ms = {n - 1, n + 1, n - 2, n + 2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+            boolean[] seen = new boolean[Math.max(n + 3, 11)];
+            for (int m : ms) {
+                if (m < 1 || m == n || seen[m] || partners >= 2) continue;
+                seen[m] = true;
+                double g = f0 * m;
+                if (g > rate * 0.45) continue;
+                if (peakAt(pw, g, hz)) partners++;
+            }
+            if (partners >= 2) return true;
+        }
+        return false;
+    }
+
+    private static boolean peakAt(double[] pw, double g, double hz) {
+        int lo = Math.max(1, (int) Math.floor(g * (1 - PARTNER_TOL) / hz)), hi = Math.min(pw.length - 2, (int) Math.ceil(g * (1 + PARTNER_TOL) / hz));
+        int k0 = -1; for (int k = lo; k <= hi; k++) if (k0 < 0 || pw[k] > pw[k0]) k0 = k;
+        if (k0 < 1 || pw[k0] < pw[k0 - 1] || pw[k0] < pw[k0 + 1]) return false;
+        int wl = Math.max(1, (int) (g * 0.9 / hz)), wh = Math.min(pw.length - 1, (int) (g * 1.1 / hz));
+        double[] w = Arrays.copyOfRange(pw, wl, wh + 1); Arrays.sort(w);
+        return 10 * Math.log10(pw[k0] / Math.max(1e-30, w[w.length / 2])) >= PARTNER_DB;
+    }
+
+    private static float[][] restrainedResonance(float[][] level, float[][] excess, double[] normal, double[] total, double gate,
+                                                 boolean[][] harmonic, double[] centre, int frames, int bands, int hop, int rate, Outcome out) {
+        // 1. Raw evidence: the excess holds for three frames and stands well above this song's normal (with hysteresis).
+        float[][] want = new float[frames][bands];
+        boolean[] on = new boolean[bands];
+        long candidate = 0, harmonicSkips = 0;
+        for (int b = 0; b < bands; b++) {
+            boolean low = centre[b] < 1000;
+            double line = low ? 18 : 16;
+            int start = -1, harm = 0;
+            for (int t = 1; t <= frames - 1; t++) {
+                boolean is = false;
+                if (t < frames - 1 && total[t] > gate) {
+                    double x = Math.min(excess[t - 1][b], Math.min(excess[t][b], excess[t + 1][b])) - normal[b];
+                    if (x > line || (start >= 0 && x > line - RES_HOLD_DB)) {
+                        is = true;
+                        want[t][b] = (float) Math.max(0.25, Math.min(low ? 2.5 : 4.0, 0.6 * (x - (line - RES_HOLD_DB))));
+                        if (harmonic[t][b]) harm++;
+                    }
+                }
+                if (is && start < 0) start = t;
+                if (!is && start >= 0) {
+                    // 2. A ringing episode in which the peak is part of a harmonic series for even a quarter of its
+                    //    frames is a note, not a resonance: leave the whole episode alone.
+                    int len = t - start; candidate += len;
+                    if (harm >= 0.25 * len) { harmonicSkips += len; for (int u = start; u < t; u++) want[u][b] = 0; }
+                    start = -1; harm = 0;
+                }
+            }
+        }
+        // 3. Recurrence: a band is treated only if the behaviour shows up in several separate episodes.
+        int gap = (int) (RES_EPISODE_GAP_S * rate / hop), kept = 0, dropped = 0;
+        for (int b = 0; b < bands; b++) {
+            int episodes = 0, lastOn = -gap - 1; boolean any = false;
+            for (int t = 0; t < frames; t++) if (want[t][b] > 0) { any = true; if (t - lastOn > gap) episodes++; lastOn = t; }
+            if (!any) continue;
+            if (episodes < RES_EPISODES) { dropped++; for (int t = 0; t < frames; t++) want[t][b] = 0; } else kept++;
+        }
+        // 4. Stable envelope: limited attack, 150 ms release.
+        float[][] cut = new float[frames][bands];
+        double fall = Math.exp(-(double) hop / (0.15 * rate));
+        double[] held = new double[bands];
+        int active = 0, loudFrames = 0; double max = 0;
+        for (int t = 0; t < frames; t++) {
+            boolean any = false;
+            if (total[t] > gate) loudFrames++;
+            for (int b = 0; b < bands; b++) {
+                double w = want[t][b];
+                held[b] = w > held[b] ? Math.min(w, held[b] + RES_ATTACK_DB) : Math.max(w, held[b] * fall);
+                cut[t][b] = (float) held[b];
+                if (held[b] > 0.5) any = true;
+                max = Math.max(max, held[b]);
+            }
+            if (any) active++;
+        }
+        out.resonanceMaxDb = max;
+        out.resonancePercent = 100.0 * active / Math.max(1, loudFrames);
+        out.resonanceHarmonicPercent = candidate == 0 ? 0 : 100.0 * harmonicSkips / candidate;
+        out.resonanceBandsKept = kept; out.resonanceBandsDropped = dropped;
         return cut;
     }
 
