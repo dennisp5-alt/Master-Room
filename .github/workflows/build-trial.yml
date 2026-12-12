@@ -103,6 +103,7 @@ jobs:
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.V091Checks | tee v091.txt
           grep -q "ALL V0.9.1 CHECKS PASSED" v091.txt
       - name: v0.9.2 Forensics Inspector checks (classification controls, read-only guarantee, bounded time)
+        timeout-minutes: 15
         run: |
           set -o pipefail
           java -Xmx3g -cp build/host com.dennis.masterroom.engine.ForensicsChecks | tee forensics.txt
@@ -150,7 +151,7 @@ jobs:
         run: bash tools/fetch_fonts.sh
       - name: Build APK and lint
         # v0.9.3 is validated headless first (owner brief): no APK until the DSP results are accepted.
-        if: github.ref_name != 'feature/v0.9.3-restoration-restraint' && github.ref_name != 'feature/v0.9.4-restoration-evidence'
+        if: github.ref_name != 'feature/v0.9.3-restoration-restraint'
         run: ./gradlew --no-daemon assembleDebug lintDebug
       - uses: actions/upload-artifact@v4
         if: always()
@@ -159,7 +160,7 @@ jobs:
           path: app/build/reports/lint-results-debug.*
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
-        if: github.ref_name != 'feature/v0.9.3-restoration-restraint' && github.ref_name != 'feature/v0.9.4-restoration-evidence'
+        if: github.ref_name != 'feature/v0.9.3-restoration-restraint'
         with:
           name: MasterRoom-trial-APK
           path: app/build/outputs/apk/debug/*.apk

@@ -123,7 +123,7 @@ final class Repair {
 
     /** Level 5..1 ms before the spike against 1..5 ms after it (the spike itself excluded). */
     static boolean continuous(float[] x, int top, int rate) {
-        int a = Math.max(1, rate / 1000), b = rate / 200;      // 1..5 ms each side (sweep in docs/RESTORATION_V093.md)
+        int a = Math.max(1, rate / 1000), b = rate / 200;      // 1..5 ms each side (sweep in docs/RESTORATION_V094.md)
         if (top - b < 0 || top + b >= x.length) return false;
         double before = rms(x, top - b, top - a), after = rms(x, top + a, top + b);
         if (before < 1e-6 && after < 1e-6) return false;
