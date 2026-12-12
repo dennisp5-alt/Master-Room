@@ -276,6 +276,7 @@ public final class ForensicsChecks {
         ok(src0.equals(AudioIntegrity.hash(songA)) && m1.equals(m2) && m2.equals(AudioIntegrity.hash(again.master)), "Rendered Clean master identical with and without the inspector; inspected arrays unchanged");
 
         System.out.println(failed == 0 ? "ALL FORENSICS CHECKS PASSED" : failed + " FORENSICS CHECK(S) FAILED");
-        if (failed > 0) System.exit(1);
+        System.out.flush();
+        System.exit(failed > 0 ? 1 : 0);   // end the JVM even if a worker thread lingers (a CI run once stalled here after passing)
     }
 }
