@@ -11,8 +11,8 @@ android {
         applicationId 'com.dennis.masterroom.trial'
         minSdk 29
         targetSdk 34
-        versionCode 31
-        versionName '0.9.4-restoration-evidence-trial'
+        versionCode 32
+        versionName '0.9.4-faster-save-trial'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
