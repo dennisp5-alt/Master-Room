@@ -25,6 +25,8 @@ import java.nio.charset.StandardCharsets;
 final class ExportPackage {
     private ExportPackage() {}
 
+    static final String WAV_MIME = "audio/x-wav";
+
     static void publish(Exporter export, File masterWav, File temporaryDir, String base,
                         Release.Info metadata, String report, ExportFormat format) throws IOException {
         publish(export, masterWav, temporaryDir, base, metadata, report, format, null);
@@ -47,20 +49,30 @@ final class ExportPackage {
                 // Verify byte-for-byte equivalent decoded PCM and the FLAC integrity fields.
                 Flac.verify(temporaryFlac, masterWav);
             }
+            // v0.9.5: the set's names are claimed together, so a repeat save becomes _v1, _v2 for every file.
+            // audio/x-wav is the type Android files .wav under; with audio/wav it treated ".wav" as part of the
+            // name and put its own number after it.
+            List<String> want = new ArrayList<>(), mimes = new ArrayList<>();
+            if (format.wav) { want.add(base + "_24bit.wav"); mimes.add(WAV_MIME); }
+            if (format.flac) { want.add(base + "_24bit.flac"); mimes.add("audio/flac"); }
+            want.add(base + "_session.txt"); mimes.add("text/plain");
+            List<String> named = export.reserve(want, mimes);
+            int at = 0;
+            final String wavName = format.wav ? named.get(at++) : null, flacName = format.flac ? named.get(at++) : null, reportName = named.get(at);
             Uri wavUri = null, flacUri = null;
             if (format.wav)
-                wavUri = export.add(base + "_24bit.wav", "audio/wav",
+                wavUri = export.add(wavName, WAV_MIME,
                         out -> Release.copyTagged(masterWav, out, metadata));
             if (format.flac) {
                 final File verifiedFlac = temporaryFlac;
-                flacUri = export.add(base + "_24bit.flac", "audio/flac",
+                flacUri = export.add(flacName, "audio/flac",
                         out -> copy(verifiedFlac, out));
             }
             String summary = "";
             if (check != null) {
                 // The delivered files, read back from their pending entries under their published names.
-                if (wavUri != null) delivered.add(rename(export.readBack(wavUri, temporaryDir, ".wav"), base + "_24bit.wav"));
-                if (flacUri != null) delivered.add(rename(export.readBack(flacUri, temporaryDir, ".flac"), base + "_24bit.flac"));
+                if (wavUri != null) delivered.add(rename(export.readBack(wavUri, temporaryDir, ".wav"), wavName));
+                if (flacUri != null) delivered.add(rename(export.readBack(flacUri, temporaryDir, ".flac"), flacName));
                 ReleaseReport rep = ReleaseCheck.run(masterWav, delivered, check);
                 summary = rep.summary();
                 report = report + "\n\n" + rep.text();
@@ -68,7 +80,7 @@ final class ExportPackage {
                     throw new IOException("Not saved: the release check failed (" + rep.firstFailure() + ")");
             }
             final byte[] reportBytes = report.getBytes(StandardCharsets.UTF_8);
-            export.add(base + "_session.txt", "text/plain",
+            export.add(reportName, "text/plain",
                     out -> out.write(reportBytes));
             export.publish();
             return summary;

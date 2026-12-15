@@ -6,7 +6,30 @@ final class Resample {
         if (a.rate == rate) return a;
         int g = gcd(a.rate, rate), up = rate / g;
         double[][] table = table(a.rate, rate, up);
-        return new Audio(channel(a.l, a.rate, rate, table), channel(a.r, a.rate, rate, table), rate);
+        // v0.9.5: the right channel is converted on a second thread while this one does the left. Each
+        // channel is computed exactly as before, so the result is the same.
+        final float[][] right = new float[1][];
+        final Throwable[] failed = new Throwable[1];
+        Thread other = new Thread(() -> {
+            try { right[0] = channel(a.r, a.rate, rate, table); }
+            catch (Throwable e) { failed[0] = e; }
+        }, "resample-right");
+        other.setDaemon(true);
+        other.start();
+        float[] left;
+        try {
+            left = channel(a.l, a.rate, rate, table);
+        } finally {
+            boolean interrupted = false;
+            while (true) {
+                try { other.join(); break; } catch (InterruptedException e) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+        if (failed[0] instanceof RuntimeException) throw (RuntimeException) failed[0];
+        if (failed[0] instanceof Error) throw (Error) failed[0];
+        if (failed[0] != null) throw new RuntimeException(failed[0]);
+        return new Audio(left, right[0], rate);
     }
 
     private static int gcd(int a, int b) { return b == 0 ? a : gcd(b, a % b); }

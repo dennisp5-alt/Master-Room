@@ -105,41 +105,64 @@ public final class Streaming {
         try {
             Audio piece = Resample.to(full ? master : loudest(master), 44100);
             double lufs = Loudness.measure(piece).integrated;
-            File wav = File.createTempFile("mr-streaming-", ".wav", Engineer.workDir()), mp3 = File.createTempFile("mr-streaming-", ".mp3", Engineer.workDir());
+            final int[] rates = {320, 128};
+            final File wav = File.createTempFile("mr-streaming-", ".wav", Engineer.workDir());
+            final File[] mp3 = new File[rates.length];
+            // v0.9.5: the MP3 encodes stream from the 16-bit file with little memory, so both run at once, beside
+            // the phone's AAC round trip. Decoding and measuring still happen one at a time, as before.
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(rates.length, job -> {
+                Thread t = new Thread(job, "mp3-check");
+                t.setDaemon(true);
+                return t;
+            });
             try {
+                for (int i = 0; i < rates.length; i++) mp3[i] = File.createTempFile("mr-streaming-", ".mp3", Engineer.workDir());
                 Wav.write(wav, piece, 16);
-                for (int kbps : new int[]{320, 128}) {
+                List<java.util.concurrent.Future<?>> encodes = new ArrayList<>();
+                for (int i = 0; i < rates.length; i++) {
+                    final File to = mp3[i];
+                    final int kbps = rates[i];
+                    encodes.add(pool.submit(() -> { Release.encode(wav, to, new Release.Info(), kbps); return null; }));
+                }
+                Codec phone = phoneCodec;
+                Line aac = null;
+                String aacFailure = null;
+                if (phone != null) {
+                    Engineer.checkStop();
+                    try {
+                        Audio back = phone.roundTrip(piece);
+                        if (Math.abs(back.seconds() - piece.seconds()) > DURATION_SLACK_SECONDS)
+                            aacFailure = String.format(Locale.US, "%s: decoded %.2f s of %.2f s (incomplete output)", phone.name(), back.seconds(), piece.seconds());
+                        else aac = measure(phone.name(), back, lufs);
+                    } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                        if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
+                        aacFailure = phone.name() + ": " + why(e);
+                    }
+                }
+                for (int i = 0; i < rates.length; i++) {
                     Engineer.checkStop();
                     out.attempted++;
+                    int kbps = rates[i];
                     try {
-                        Release.encode(wav, mp3, new Release.Info(), kbps);
-                        Audio back = Release.decode(mp3);
+                        finish(encodes.get(i));
+                        Audio back = Release.decode(mp3[i]);
                         if (Math.abs(back.seconds() - piece.seconds()) > DURATION_SLACK_SECONDS)
                             out.failures.add(String.format(Locale.US, "MP3 %d: decoded %.2f s of %.2f s (incomplete output)", kbps, back.seconds(), piece.seconds()));
-                        else add(out, "MP3 " + kbps, back, lufs);
+                        else add(out, measure("MP3 " + kbps, back, lufs));
                     } catch (IOException | RuntimeException | OutOfMemoryError e) {
                         if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
                         out.failures.add("MP3 " + kbps + ": " + why(e));
                     }
                 }
-            } finally {
-                wav.delete();
-                mp3.delete();
-            }
-            Codec phone = phoneCodec;
-            if (phone == null) out.unavailable.add("AAC (no encoder on this device)");
-            if (phone != null) {
-                Engineer.checkStop();
-                out.attempted++;
-                try {
-                    Audio back = phone.roundTrip(piece);
-                    if (Math.abs(back.seconds() - piece.seconds()) > DURATION_SLACK_SECONDS)
-                        out.failures.add(String.format(Locale.US, "%s: decoded %.2f s of %.2f s (incomplete output)", phone.name(), back.seconds(), piece.seconds()));
-                    else add(out, phone.name(), back, lufs);
-                } catch (IOException | RuntimeException | OutOfMemoryError e) {
-                    if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
-                    out.failures.add(phone.name() + ": " + why(e));
+                if (phone == null) out.unavailable.add("AAC (no encoder on this device)");
+                else {
+                    out.attempted++;
+                    if (aac != null) add(out, aac); else out.failures.add(aacFailure);
                 }
+            } finally {
+                pool.shutdownNow();
+                wav.delete();
+                for (File f : mp3) if (f != null) f.delete();
             }
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             if (e instanceof Engineer.Stopped) throw (Engineer.Stopped) e;
@@ -148,12 +171,31 @@ public final class Streaming {
         return out;
     }
 
+    /** Waits for an encode, passing on what stopped it. */
+    private static void finish(java.util.concurrent.Future<?> f) throws IOException {
+        try {
+            f.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable c = e.getCause();
+            if (c instanceof IOException) throw (IOException) c;
+            if (c instanceof RuntimeException) throw (RuntimeException) c;
+            if (c instanceof OutOfMemoryError) throw (OutOfMemoryError) c;
+            throw new IOException(String.valueOf(c), c);
+        }
+    }
+
     private static String why(Throwable e) { return e instanceof OutOfMemoryError ? "not enough memory" : String.valueOf(e.getMessage()); }
 
-    private static void add(Report out, String name, Audio decoded, double lufs) {
-        double peak = Oversample.truePeakDb(decoded);
-        out.lines.add(new Line(name, peak, Loudness.measure(decoded).integrated - lufs));
-        out.worstPeakDb = Math.max(out.worstPeakDb, peak);
+    private static Line measure(String name, Audio decoded, double lufs) {
+        return new Line(name, Oversample.truePeakDb(decoded), Loudness.measure(decoded).integrated - lufs);
+    }
+
+    private static void add(Report out, Line line) {
+        out.lines.add(line);
+        out.worstPeakDb = Math.max(out.worstPeakDb, line.truePeakDb);
     }
 
     private static Audio loudest(Audio a) {

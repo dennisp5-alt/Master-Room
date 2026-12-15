@@ -381,6 +381,27 @@ public class StabilityTest {
         master.delete();
     }
 
+    /** v0.9.5: saving the same take again gives the whole set _v1, then _v2, never a number after ".wav". */
+    @Test public void repeatSavesGetVersionNames() throws Exception {
+        ContentResolver resolver = app.getContentResolver();
+        wipeTestFolder(resolver);
+        File master = new File(dir(), "versions-source.wav");
+        Wav.write(master, songLike(48000, 2, 5), 24);
+        Release.Info info = new Release.Info();
+        info.title = "Versions";
+        for (int round = 0; round < 3; round++)
+            ExportPackage.publish(new Exporter(resolver, MediaStore.Downloads.EXTERNAL_CONTENT_URI, TEST_FOLDER),
+                    master, dir(), "again", info, "notes " + round, ExportFormat.BOTH);
+        List<String> names = namesIn(resolver);
+        for (String n : new String[]{"again_24bit.wav", "again_24bit.flac", "again_session.txt",
+                "again_24bit_v1.wav", "again_24bit_v1.flac", "again_session_v1.txt",
+                "again_24bit_v2.wav", "again_24bit_v2.flac", "again_session_v2.txt"})
+            assertTrue("missing " + n + " in " + names, names.contains(n));
+        for (String n : names) assertFalse("phone-numbered copy " + n, n.contains("("));
+        wipeTestFolder(resolver);
+        master.delete();
+    }
+
     @Test public void savesAreWholeOrNotAtAll() throws Exception {
         ContentResolver r = app.getContentResolver();
         wipeTestFolder(r);

@@ -47,26 +47,104 @@ public final class Flac {
             out.write(tags.length >> 16); out.write(tags.length >> 8); out.write(tags.length);
             out.write(tags);
             in.seek(h.dataStart);
-            byte[] raw = new byte[BLOCK * frameBytes];
-            int[][] pcm = new int[ch][BLOCK];
-            BitWriter w = new BitWriter();
-            long frameNumber = 0;
-            for (long done = 0; done < total; done += BLOCK, frameNumber++) {
-                Engineer.checkStop();
-                int n = (int) Math.min(BLOCK, total - done);
-                in.readFully(raw, 0, n * frameBytes);
-                for (int i = 0; i < n; i++) {
-                    for (int c = 0; c < ch; c++) {
-                        int p = i * frameBytes + c * bytes;
-                        pcm[c][i] = bytes == 2 ? (short) ((raw[p] & 255) | raw[p + 1] << 8)
-                                : (raw[p] & 255) | (raw[p + 1] & 255) << 8 | raw[p + 2] << 16;
+            // v0.9.5: frames are independent, so a batch of them is encoded on every core at once and written
+            // in order. Each frame is encoded exactly as before, so the file is byte for byte the same.
+            final int threads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors()));
+            final int batch = 8 * threads;
+            final byte[] raw = new byte[batch * BLOCK * frameBytes];
+            final byte[][] encoded = new byte[batch][];
+            final Work[] work = new Work[threads];
+            for (int t = 0; t < threads; t++) work[t] = new Work(ch);
+            java.util.concurrent.ExecutorService pool = threads == 1 ? null : java.util.concurrent.Executors.newFixedThreadPool(threads, job -> {
+                Thread t = new Thread(job, "flac-encode");
+                t.setDaemon(true);
+                return t;
+            });
+            try {
+                long frameNumber = 0;
+                for (long done = 0; done < total; ) {
+                    Engineer.checkStop();
+                    final int frames = (int) Math.min((long) batch * BLOCK, total - done);
+                    in.readFully(raw, 0, frames * frameBytes);
+                    final int count = (frames + BLOCK - 1) / BLOCK;
+                    final long first = frameNumber;
+                    java.util.List<java.util.concurrent.Callable<Void>> jobs = new java.util.ArrayList<>();
+                    int parts = Math.min(threads, count);
+                    for (int t = 0; t < parts; t++) {
+                        final Work wk = work[t];
+                        final int from = count * t / parts, to = count * (t + 1) / parts;
+                        jobs.add(() -> {
+                            for (int k = from; k < to; k++) {
+                                int n = Math.min(BLOCK, frames - k * BLOCK), base = k * BLOCK * frameBytes;
+                                for (int i = 0; i < n; i++) {
+                                    for (int c = 0; c < ch; c++) {
+                                        int p = base + i * frameBytes + c * bytes;
+                                        wk.pcm[c][i] = bytes == 2 ? (short) ((raw[p] & 255) | raw[p + 1] << 8)
+                                                : (raw[p] & 255) | (raw[p + 1] & 255) << 8 | raw[p + 2] << 16;
+                                    }
+                                }
+                                wk.w.reset();
+                                frame(wk, n, ch, bps, first + k);
+                                encoded[k] = Arrays.copyOf(wk.w.buf, wk.w.length());
+                            }
+                            return null;
+                        });
                     }
+                    if (pool == null) jobs.get(0).call();
+                    else for (java.util.concurrent.Future<Void> f : pool.invokeAll(jobs)) {
+                        try { f.get(); }
+                        catch (java.util.concurrent.ExecutionException e) {
+                            Throwable c = e.getCause();
+                            if (c instanceof IOException) throw (IOException) c;
+                            if (c instanceof RuntimeException) throw (RuntimeException) c;
+                            if (c instanceof Error) throw (Error) c;
+                            throw new IOException(c);
+                        }
+                    }
+                    for (int k = 0; k < count; k++) { out.write(encoded[k]); encoded[k] = null; }
+                    done += frames;
+                    frameNumber += count;
                 }
-                w.reset();
-                frame(w, pcm, n, ch, bps, frameNumber);
-                out.write(w.buf, 0, w.length());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("FLAC export was interrupted", e);
+            } catch (IOException | RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
+            } finally {
+                if (pool != null) pool.shutdownNow();
             }
         }
+    }
+
+    /** One encoding thread's buffers, reused frame after frame. */
+    private static final class Work {
+        final int[][] pcm;
+        final int[] side = new int[BLOCK], mid = new int[BLOCK];
+        int[] scratch = new int[BLOCK];
+        final Sub[] sub = {new Sub(), new Sub(), new Sub(), new Sub()};
+        final Rice rice = new Rice();
+        final BitWriter w = new BitWriter();
+        Work(int ch) { pcm = new int[ch][BLOCK]; }
+    }
+
+    /** The best fixed-predictor coding found for one channel of one frame. */
+    private static final class Sub {
+        int order = -1;
+        long bits;
+        int[] res = new int[BLOCK];
+        final int[] params = new int[(1 << MAX_PARTITION_ORDER) + 1];
+    }
+
+    /** riceBits' working space. */
+    private static final class Rice {
+        final int[] u = new int[BLOCK];
+        final long[] sum = new long[1 << MAX_PARTITION_ORDER];
+        final int[] worst = new int[1 << MAX_PARTITION_ORDER];
+        final long[][] shifted = new long[1 << MAX_PARTITION_ORDER][15];
+        final int[] chosen = new int[1 << MAX_PARTITION_ORDER], trial = new int[1 << MAX_PARTITION_ORDER];
+        final int[] params = new int[(1 << MAX_PARTITION_ORDER) + 1];
     }
 
     private static byte[] md5(File wav, Wav.Header h) throws IOException {
@@ -122,15 +200,21 @@ public final class Flac {
 
     // Frames ------------------------------------------------------------------------------------
 
-    private static void frame(BitWriter w, int[][] pcm, int n, int ch, int bps, long number) {
-        // Stereo: the cheapest of independent, left/side, right/side and mid/side.
+    private static void frame(Work wk, int n, int ch, int bps, long number) {
+        BitWriter w = wk.w;
+        int[][] pcm = wk.pcm;
+        // Stereo: the cheapest of independent, left/side, right/side and mid/side. Each candidate channel is
+        // analysed once, and the chosen pair is written from that analysis.
         int mode = 0;
-        int[] side = null, mid = null;
+        Sub l = wk.sub[0], r = wk.sub[1], s = wk.sub[2], m = wk.sub[3];
+        analyse(pcm[0], n, bps, l, wk);
         if (ch == 2) {
-            side = new int[n]; mid = new int[n];
+            int[] side = wk.side, mid = wk.mid;
             for (int i = 0; i < n; i++) { side[i] = pcm[0][i] - pcm[1][i]; mid[i] = (pcm[0][i] + pcm[1][i]) >> 1; }
-            long l = cost(pcm[0], n, bps), r = cost(pcm[1], n, bps), s = cost(side, n, bps + 1), m = cost(mid, n, bps);
-            long[] costs = {l + r, l + s, s + r, m + s};
+            analyse(pcm[1], n, bps, r, wk);
+            analyse(side, n, bps + 1, s, wk);
+            analyse(mid, n, bps, m, wk);
+            long[] costs = {l.bits + r.bits, l.bits + s.bits, s.bits + r.bits, m.bits + s.bits};
             for (int k = 1; k < 4; k++) if (costs[k] < costs[mode]) mode = k;
         }
         int start = w.length();
@@ -142,53 +226,46 @@ public final class Flac {
         utf8(w, number);
         if (n != BLOCK) w.bits(n - 1, 16);
         w.bits(crc8(w.buf, start, w.length()), 8);
-        if (ch == 1) subframe(w, pcm[0], n, bps);
-        else if (mode == 0) { subframe(w, pcm[0], n, bps); subframe(w, pcm[1], n, bps); }
-        else if (mode == 1) { subframe(w, pcm[0], n, bps); subframe(w, side, n, bps + 1); }
-        else if (mode == 2) { subframe(w, side, n, bps + 1); subframe(w, pcm[1], n, bps); }
-        else { subframe(w, mid, n, bps); subframe(w, side, n, bps + 1); }
+        if (ch == 1) subframe(w, pcm[0], n, bps, l);
+        else if (mode == 0) { subframe(w, pcm[0], n, bps, l); subframe(w, pcm[1], n, bps, r); }
+        else if (mode == 1) { subframe(w, pcm[0], n, bps, l); subframe(w, wk.side, n, bps + 1, s); }
+        else if (mode == 2) { subframe(w, wk.side, n, bps + 1, s); subframe(w, pcm[1], n, bps, r); }
+        else { subframe(w, wk.mid, n, bps, m); subframe(w, wk.side, n, bps + 1, s); }
         w.align();
         int crc = crc16(w.buf, start, w.length());
         w.bits(crc, 16);
     }
 
-    private static void utf8(BitWriter w, long v) {
-        if (v < 0x80) { w.bits((int) v, 8); return; }
-        int bytes = v < 0x800 ? 2 : v < 0x10000 ? 3 : v < 0x200000 ? 4 : v < 0x4000000 ? 5 : 6;
-        int shift = (bytes - 1) * 6;
-        w.bits((0xFF00 >> bytes & 0xFF) | (int) (v >>> shift), 8);
-        for (shift -= 6; shift >= 0; shift -= 6) w.bits(0x80 | (int) ((v >>> shift) & 0x3F), 8);
-    }
-
-    /** Bits the best fixed predictor would need, for choosing the stereo mode. */
-    private static long cost(int[] x, int n, int bps) {
-        long best = Long.MAX_VALUE;
-        int[] res = new int[n];
+    /**
+     * Finds the fixed predictor order (or verbatim) with the fewest bits, as the encoder always has: the
+     * first order that beats every earlier one and the verbatim size. Keeps its residual and Rice parameters.
+     */
+    private static void analyse(int[] x, int n, int bps, Sub out, Work wk) {
+        out.order = -1;
+        out.bits = (long) n * bps;
+        int[] res = wk.scratch;
         for (int order = 0; order <= 4 && order < n; order++) {
             residual(x, n, order, res);
-            best = Math.min(best, (long) order * bps + riceBits(res, n, order, null));
+            long bits = (long) order * bps + riceBits(res, n, order, wk.rice);
+            if (bits < out.bits) {
+                out.bits = bits; out.order = order;
+                int[] keep = out.res; out.res = res; res = keep;
+                System.arraycopy(wk.rice.params, 0, out.params, 0, out.params.length);
+            }
         }
-        return Math.min(best, (long) n * bps);
+        wk.scratch = res;
     }
 
-    private static void subframe(BitWriter w, int[] x, int n, int bps) {
-        int bestOrder = -1;
-        long bestBits = (long) n * bps;
-        int[] res = new int[n], keep = new int[n];
-        int[] params = new int[1 << MAX_PARTITION_ORDER + 1];
-        for (int order = 0; order <= 4 && order < n; order++) {
-            residual(x, n, order, res);
-            long bits = (long) order * bps + riceBits(res, n, order, null);
-            if (bits < bestBits) { bestBits = bits; bestOrder = order; System.arraycopy(res, 0, keep, 0, n); }
-        }
-        if (bestOrder < 0) {
+    private static void subframe(BitWriter w, int[] x, int n, int bps, Sub a) {
+        if (a.order < 0) {
             w.bits(0, 1); w.bits(1, 6); w.bits(0, 1);
             for (int i = 0; i < n; i++) w.bits(x[i], bps);
             return;
         }
+        int bestOrder = a.order;
+        int[] keep = a.res, params = a.params;
         w.bits(0, 1); w.bits(8 | bestOrder, 6); w.bits(0, 1);
         for (int i = 0; i < bestOrder; i++) w.bits(x[i], bps);
-        riceBits(keep, n, bestOrder, params);
         int p = params[params.length - 1];
         w.bits(0, 2); w.bits(p, 4);
         int parts = 1 << p, per = n >> p;
@@ -207,6 +284,14 @@ public final class Flac {
         }
     }
 
+    private static void utf8(BitWriter w, long v) {
+        if (v < 0x80) { w.bits((int) v, 8); return; }
+        int bytes = v < 0x800 ? 2 : v < 0x10000 ? 3 : v < 0x200000 ? 4 : v < 0x4000000 ? 5 : 6;
+        int shift = (bytes - 1) * 6;
+        w.bits((0xFF00 >> bytes & 0xFF) | (int) (v >>> shift), 8);
+        for (shift -= 6; shift >= 0; shift -= 6) w.bits(0x80 | (int) ((v >>> shift) & 0x3F), 8);
+    }
+
     private static void residual(int[] x, int n, int order, int[] r) {
         for (int i = 0; i < order; i++) r[i] = 0;
         switch (order) {
@@ -219,53 +304,99 @@ public final class Flac {
     }
 
     /**
-     * Bits for the residual with the best partition order and Rice parameters. With params given,
-     * fills params[k] per partition (a negative value is an escape with that many raw bits) and the
-     * chosen order in the last slot.
+     * Bits for the residual with the best partition order and Rice parameters, and in z.params the
+     * parameter per partition (a negative value is an escape with that many raw bits) with the chosen
+     * order in the last slot.
+     *
+     * v0.9.5: the same search and the same choices as before, but the residual is read once (twice for
+     * the Rice trials) at the finest partition order, and each coarser order adds up its partitions'
+     * sums instead of reading the residual again.
      */
-    private static long riceBits(int[] r, int n, int order, int[] params) {
+    private static long riceBits(int[] r, int n, int order, Rice z) {
+        int top = -1;
+        for (int p = 0; p <= MAX_PARTITION_ORDER; p++) {
+            if (n % (1 << p) != 0 || (n >> p) <= order) break;
+            top = p;
+        }
+        if (top < 0) {
+            Arrays.fill(z.params, 0, 1, 0);
+            z.params[z.params.length - 1] = 0;
+            return Long.MAX_VALUE;
+        }
+        int fine = 1 << top, finePer = n >> top;
+        int[] u = z.u;
+        int qLow = 14, qHigh = 0;
+        for (int f = 0; f < fine; f++) {
+            int from = f == 0 ? order : f * finePer, to = (f + 1) * finePer;
+            long sum = 0;
+            int worst = 0;
+            for (int i = from; i < to; i++) {
+                int v = (r[i] << 1) ^ (r[i] >> 31);
+                u[i] = v;
+                sum += v & 0xFFFFFFFFL;
+                worst = Math.max(worst, bitsFor(r[i]));
+            }
+            z.sum[f] = sum; z.worst[f] = worst;
+        }
+        // The Rice parameters any order will try: one either side of each partition's guess.
+        for (int p = 0; p <= top; p++) {
+            int parts = 1 << p, group = fine / parts;
+            for (int k = 0; k < parts; k++) {
+                long sum = 0;
+                for (int f = k * group; f < (k + 1) * group; f++) sum += z.sum[f];
+                int count = (k + 1) * (n >> p) - (k == 0 ? order : k * (n >> p));
+                if (count <= 0) continue;
+                int g = guess(sum / count);
+                qLow = Math.min(qLow, Math.max(0, g - 1));
+                qHigh = Math.max(qHigh, Math.min(14, g + 1));
+            }
+        }
+        for (int f = 0; f < fine; f++) {
+            int from = f == 0 ? order : f * finePer, to = (f + 1) * finePer;
+            long[] sh = z.shifted[f];
+            for (int q = qLow; q <= qHigh; q++) {
+                long b = 0;
+                for (int i = from; i < to; i++) b += u[i] >>> q;
+                sh[q] = b;
+            }
+        }
         long best = Long.MAX_VALUE;
         int bestP = 0;
-        int[] chosen = new int[1 << MAX_PARTITION_ORDER], trial = new int[1 << MAX_PARTITION_ORDER];
-        for (int p = 0; p <= MAX_PARTITION_ORDER; p++) {
-            int parts = 1 << p;
-            if (n % parts != 0 || (n >> p) <= order) break;
-            int per = n >> p;
+        for (int p = 0; p <= top; p++) {
+            int parts = 1 << p, per = n >> p, group = fine / parts;
             long bits = 2 + 4;
             for (int k = 0; k < parts; k++) {
                 int from = k == 0 ? order : k * per, to = (k + 1) * per;
                 long sum = 0;
                 int worst = 0;
-                for (int i = from; i < to; i++) {
-                    int u = (r[i] << 1) ^ (r[i] >> 31);
-                    sum += u & 0xFFFFFFFFL;
-                    worst = Math.max(worst, bitsFor(r[i]));
-                }
+                for (int f = k * group; f < (k + 1) * group; f++) { sum += z.sum[f]; worst = Math.max(worst, z.worst[f]); }
                 int count = to - from;
                 long rawBits = 4 + 5 + (long) count * worst;
                 int kBest = -1;
                 long kBits = Long.MAX_VALUE;
                 if (count > 0) {
-                    int guess = 0;
-                    long mean = sum / count;
-                    while ((mean >> guess) > 1 && guess < 14) guess++;
-                    for (int q = Math.max(0, guess - 1); q <= Math.min(14, guess + 1); q++) {
+                    int g = guess(sum / count);
+                    for (int q = Math.max(0, g - 1); q <= Math.min(14, g + 1); q++) {
                         long b = 4 + (long) count * (q + 1);
-                        for (int i = from; i < to; i++) b += ((r[i] << 1) ^ (r[i] >> 31)) >>> q;
+                        for (int f = k * group; f < (k + 1) * group; f++) b += z.shifted[f][q];
                         if (b < kBits) { kBits = b; kBest = q; }
                     }
                 } else {
                     kBits = 4; kBest = 0;
                 }
-                if (rawBits < kBits) { bits += rawBits; trial[k] = -Math.max(1, worst); } else { bits += kBits; trial[k] = kBest; }
+                if (rawBits < kBits) { bits += rawBits; z.trial[k] = -Math.max(1, worst); } else { bits += kBits; z.trial[k] = kBest; }
             }
-            if (bits < best) { best = bits; bestP = p; System.arraycopy(trial, 0, chosen, 0, parts); }
+            if (bits < best) { best = bits; bestP = p; System.arraycopy(z.trial, 0, z.chosen, 0, parts); }
         }
-        if (params != null) {
-            System.arraycopy(chosen, 0, params, 0, 1 << bestP);
-            params[params.length - 1] = bestP;
-        }
+        System.arraycopy(z.chosen, 0, z.params, 0, 1 << bestP);
+        z.params[z.params.length - 1] = bestP;
         return best;
+    }
+
+    private static int guess(long mean) {
+        int g = 0;
+        while ((mean >> g) > 1 && g < 14) g++;
+        return g;
     }
 
     private static int bitsFor(int v) {
@@ -320,7 +451,14 @@ public final class Flac {
      * is checked, and a file whose MD5 does not match its audio is refused as damaged.
      * @param maxFrames the phone's length limit
      */
-    public static Audio read(InputStream raw, long maxFrames, Decoded info) throws IOException {
+    public static Audio read(InputStream raw, long maxFrames, Decoded info) throws IOException { return read(raw, maxFrames, info, true); }
+
+    /**
+     * v0.9.5: with refuseBadMd5 false, a file whose MD5 does not match is still read, and info.md5Matches says
+     * so (every frame CRC is still checked; a bad one throws). The release check reads a delivered FLAC once
+     * this way, for both its integrity and its samples.
+     */
+    static Audio read(InputStream raw, long maxFrames, Decoded info, boolean refuseBadMd5) throws IOException {
         InputStream in = raw.markSupported() ? raw : new BufferedInputStream(raw, 1 << 16);
         final float[][] lr = new float[2][];
         final int[] at = {0};
@@ -348,7 +486,8 @@ public final class Flac {
         });
         boolean noMd5 = true;
         for (byte b : d.md5) noMd5 &= b == 0;
-        if (!noMd5 && !d.md5Matches) throw new IOException("This FLAC is damaged: its audio does not match the checksum it carries");
+        if (info != null) { info.md5 = d.md5; info.md5Matches = d.md5Matches; }
+        if (refuseBadMd5 && !noMd5 && !d.md5Matches) throw new IOException("This FLAC is damaged: its audio does not match the checksum it carries");
         float[] l = lr[0], r = lr[1];
         if (at[0] < l.length) { l = Arrays.copyOf(l, at[0]); r = Arrays.copyOf(r, at[0]); }
         if (info != null) info.frames = at[0];
@@ -579,8 +718,7 @@ public final class Flac {
     private static int crc8(byte[] b, int from, int to) {
         int crc = 0;
         for (int i = from; i < to; i++) {
-            crc ^= b[i] & 255;
-            for (int k = 0; k < 8; k++) crc = (crc & 0x80) != 0 ? (crc << 1 ^ 0x07) & 0xFF : (crc << 1) & 0xFF;
+            crc = CRC8[crc ^ (b[i] & 255)];
         }
         return crc;
     }
@@ -588,8 +726,7 @@ public final class Flac {
     private static int crc16(byte[] b, int from, int to) {
         int crc = 0;
         for (int i = from; i < to; i++) {
-            crc ^= (b[i] & 255) << 8;
-            for (int k = 0; k < 8; k++) crc = (crc & 0x8000) != 0 ? (crc << 1 ^ 0x8005) & 0xFFFF : (crc << 1) & 0xFFFF;
+            crc = ((crc << 8) & 0xFFFF) ^ CRC16[((crc >> 8) ^ b[i]) & 0xFF];
         }
         return crc;
     }
@@ -635,18 +772,28 @@ public final class Flac {
     /** Reads bits from a stream, keeping the frame CRCs as bytes go by. */
     static final class BitReader {
         private final InputStream in;
+        // v0.9.5: reads the stream a block at a time and keeps the CRCs with lookup tables, instead of one
+        // read() call and sixteen CRC steps for every byte.
+        private final byte[] buf = new byte[1 << 16];
+        private int pos, lim;
         private int cur, left;
         private int crc8, crc16;
         BitReader(InputStream in) { this.in = in; }
 
+        private boolean fill() throws IOException {
+            int n;
+            do { n = in.read(buf, 0, buf.length); } while (n == 0);
+            if (n < 0) { pos = lim = 0; return false; }
+            pos = 0; lim = n;
+            return true;
+        }
+
         private void next() throws IOException {
-            cur = in.read();
-            if (cur < 0) throw new IOException("FLAC ended early");
+            if (pos == lim && !fill()) throw new IOException("FLAC ended early");
+            cur = buf[pos++] & 255;
             left = 8;
-            crc8 ^= cur;
-            for (int k = 0; k < 8; k++) crc8 = (crc8 & 0x80) != 0 ? (crc8 << 1 ^ 0x07) & 0xFF : (crc8 << 1) & 0xFF;
-            crc16 ^= cur << 8;
-            for (int k = 0; k < 8; k++) crc16 = (crc16 & 0x8000) != 0 ? (crc16 << 1 ^ 0x8005) & 0xFFFF : (crc16 << 1) & 0xFFFF;
+            crc8 = CRC8[crc8 ^ cur];
+            crc16 = ((crc16 << 8) & 0xFFFF) ^ CRC16[((crc16 >> 8) ^ cur) & 0xFF];
         }
 
         int bits(int n) throws IOException {
@@ -669,7 +816,15 @@ public final class Flac {
 
         int rice(int k) throws IOException {
             int q = 0;
-            while (bits(1) == 0) q++;
+            while (true) {
+                if (left == 0) next();
+                int rest = cur & ((1 << left) - 1);
+                if (rest == 0) { q += left; left = 0; continue; }
+                int zeros = Integer.numberOfLeadingZeros(rest) - (32 - left);
+                q += zeros;
+                left -= zeros + 1;
+                break;
+            }
             int u = (q << k) | (k > 0 ? bits(k) : 0);
             return (u >>> 1) ^ -(u & 1);
         }
@@ -677,12 +832,8 @@ public final class Flac {
         void align() { left = 0; }
         /** At a frame boundary: whether the stream has ended. */
         boolean atEnd(InputStream s) throws IOException {
-            if (left != 0 || !s.markSupported()) return false;
-            s.mark(1);
-            int b = s.read();
-            if (b < 0) return true;
-            s.reset();
-            return false;
+            if (left != 0) return false;
+            return pos == lim && !fill();
         }
         void skipBytes(int n) throws IOException { for (int i = 0; i < n; i++) bits(8); }
         /** At the start of a frame, which is always on a byte boundary. */
@@ -690,5 +841,17 @@ public final class Flac {
         /** CRCs of this frame's bytes read so far (valid on a byte boundary). */
         int crc8() { return crc8; }
         int crc16() { return crc16; }
+    }
+
+    private static final int[] CRC8 = new int[256], CRC16 = new int[256];
+    static {
+        for (int i = 0; i < 256; i++) {
+            int c = i;
+            for (int k = 0; k < 8; k++) c = (c & 0x80) != 0 ? (c << 1 ^ 0x07) & 0xFF : (c << 1) & 0xFF;
+            CRC8[i] = c;
+            int d = i << 8;
+            for (int k = 0; k < 8; k++) d = (d & 0x8000) != 0 ? (d << 1 ^ 0x8005) & 0xFFFF : (d << 1) & 0xFFFF;
+            CRC16[i] = d;
+        }
     }
 }

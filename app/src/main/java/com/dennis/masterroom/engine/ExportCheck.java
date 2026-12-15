@@ -54,9 +54,9 @@ public final class ExportCheck {
             Audio got;
             boolean flac = f.getName().toLowerCase(Locale.US).endsWith(".flac");
             if (flac) {
-                // Streaming pass for the integrity facts (every frame CRC, the MD5), then the samples.
-                Flac.Decoded d = Flac.decode(f, (smp, n) -> {});
-                try (InputStream in = new FileInputStream(f)) { got = Flac.read(in, Long.MAX_VALUE, new Flac.Decoded()); }
+                // One pass for the integrity facts (every frame CRC, the MD5) and the samples.
+                Flac.Decoded d = new Flac.Decoded();
+                try (InputStream in = new FileInputStream(f)) { got = Flac.read(in, Long.MAX_VALUE, d, false); }
                 r.format = "FLAC"; r.rate = d.rate; r.bits = d.bits; r.channels = d.channels; r.frames = d.frames;
                 r.integrityOk = d.md5Matches; // every frame CRC is checked while reading; a bad one throws
                 if (!d.md5Matches) r.problems.add("FLAC MD5 does not match its audio");
