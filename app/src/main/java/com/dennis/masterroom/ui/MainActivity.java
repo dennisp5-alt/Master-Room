@@ -586,7 +586,7 @@ public final class MainActivity extends Activity {
         current.setClickable(true);
         current.setContentDescription("Genre");
         current.setOnClickListener(v -> toggleGenres());
-        TextView chosen = parts.text(blend != null ? blend.label() : style.label, Look.strong, blend != null ? 14 : 16, Look.TEXT);
+        TextView chosen = parts.text(blend != null ? GenreShortcuts.selectionLabel(blend) : style.label, Look.strong, blend != null ? 14 : 16, Look.TEXT);
         chosen.setSingleLine(true);
         chosen.setEllipsize(android.text.TextUtils.TruncateAt.END);
         current.addView(chosen, new LinearLayout.LayoutParams(0, Parts.WRAP, 1));
@@ -603,6 +603,12 @@ public final class MainActivity extends Activity {
         styleRow.addView(ref, new LinearLayout.LayoutParams(Look.dp(81), Look.dp(48)));
 
         genreList.removeAllViews();
+        if (!addingGenre) {
+            Button shortcuts = parts.link("ERA & GENRE SHORTCUTS", v -> chooseGenreShortcut());
+            Look.type(shortcuts, Look.label, 12, Look.AMBER);
+            shortcuts.setContentDescription("Era and genre starting blends");
+            genreList.addView(shortcuts, Parts.line(Look.dp(48), 0));
+        }
         if (addingGenre) {
             TextView hint = parts.text("Pick a genre to blend with " + style.label, Look.body, 13, Look.AMBER);
             hint.setPadding(Look.dp(3), Look.dp(2), 0, Look.dp(4));
@@ -674,6 +680,25 @@ public final class MainActivity extends Activity {
         if (primaryChanged) { applyAuto(); drawStems(); refreshReferences(); }
         saveGenres();
         drawStyles();
+    }
+
+    /** User-selected shortcuts only: select the same three genres and weights as a manual blend. */
+    private void chooseGenreShortcut() {
+        if (working || addingGenre) return;
+        final GenreShortcuts[] options = GenreShortcuts.values();
+        final CharSequence[] labels = new CharSequence[options.length];
+        for (int i = 0; i < options.length; i++) labels[i] = options[i].menuLabel();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Starting blends (not measured presets)")
+                .setItems(labels, (dialog, which) -> {
+                    if (working || addingGenre) return;
+                    GenreBlend selected = options[which].blend();
+                    addingGenre = false;
+                    genreList.setVisibility(View.GONE);
+                    setGenres(selected.styles(), selected.weights());
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void startAdding() {
@@ -815,6 +840,8 @@ public final class MainActivity extends Activity {
 
         GenreBlend.Compatibility c = blend.compatibility(commercial);
         String words = c == null ? "" : c.words + (c.words.startsWith("Compatible") ? "" : ": " + c.a.label + " and " + c.b.label + " differ most in the " + c.mostDifferent);
+        if (GenreShortcuts.matching(blend) != null)
+            words += (words.isEmpty() ? "" : ". ") + "Starting blend only; not a measured era target.";
         if (!shelfRecords().isEmpty() || !albumRecords().isEmpty()) words += (words.isEmpty() ? "" : ". ") + "Reference records set the tone while they are in use; the blend applies when they are cleared.";
         TextView note = parts.text(words, Look.body, 12, c != null && c.words.startsWith("Significant") ? Look.AMBER : Look.DIM);
         blendBox.addView(note, Parts.line(Parts.WRAP, 4));
