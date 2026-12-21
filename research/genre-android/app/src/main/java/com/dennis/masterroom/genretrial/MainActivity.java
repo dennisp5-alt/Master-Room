@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
         LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(18),dp(20),dp(18),dp(24));body.setBackgroundColor(Color.rgb(17,24,34));
         scroll.addView(body);setContentView(scroll);
         TextView title=label("Master Room\nGenre Research",28,fg);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);body.addView(title);
-        body.addView(label("0.8.0 trial • offline • advisory only",15,accent));
+        body.addView(label("0.8.1 trial • offline • advisory only",15,accent));
         body.addView(label("1. Import the verified reference model",20,fg));
         modelStatus=label("",15,muted);body.addView(modelStatus);
         modelButton=button(body,"Import ONNX model",()->pick(MODEL));
@@ -108,7 +108,10 @@ public final class MainActivity extends Activity {
                     String result=GenreEngine.run(source,modelDir,n,style,cancel::get,s->runOnUiThread(()->{if(!isDestroyed()&&!cancel.get())status.setText(s);}));
                     if(cancel.get())finishWork("Analysis cancelled.",null);else finishWork("Analysis complete. Review the evidence.",result);
                 }
-            }catch(Exception e){finishWork(cancel.get()?"Analysis cancelled.":"Analysis failed: "+message(e),null);}
+            }catch(Exception e){
+                if(cancel.get())finishWork("Analysis cancelled.",null);
+                else finishWork("Analysis failed — diagnostic below.", "MASTER ROOM GENRE RESEARCH 0.8.1 — FAILED ANALYSIS\nNo genre or mastering recommendation.\nRecording: "+n+"\nDevice: "+android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL+" | Android "+android.os.Build.VERSION.RELEASE+" | ABI "+java.util.Arrays.toString(android.os.Build.SUPPORTED_ABIS)+"\nRuntime: ONNX Runtime Android 1.22.0 CPU\nError: "+message(e)+"\nOriginal opened read-only; no audio processing. Source checksum completion not claimed.\nCopy this diagnostic for investigation.");
+            }
         });
     }
     private String message(Exception e){return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
