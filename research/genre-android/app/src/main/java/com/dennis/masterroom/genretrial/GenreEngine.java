@@ -10,6 +10,7 @@ import android.os.Build;
 final class GenreEngine {
     static final class Inference implements AutoCloseable {
         final OrtEnvironment env;final OrtSession.SessionOptions opt;final OrtSession sess;
+        final ScoreBounds.Audit bounds=new ScoreBounds.Audit();
         Inference(File f)throws Exception{
             VerifiedFiles.verify(f,true);
             env=OrtEnvironment.getEnvironment();opt=new OrtSession.SessionOptions();
@@ -26,9 +27,8 @@ final class GenreEngine {
             FloatBuffer buf=ByteBuffer.allocateDirect(f.length*4).order(ByteOrder.nativeOrder()).asFloatBuffer();buf.put(f).flip();
             try(OnnxTensor t=OnnxTensor.createTensor(env,buf,new long[]{1,128,96});OrtSession.Result result=sess.run(Collections.singletonMap("melspectrogram",t),Collections.singleton("activations"))){
                 float[][] a=(float[][])result.get("activations").orElseThrow(()->new IllegalStateException("Missing output")).getValue();
-                if(a.length!=1||a[0].length!=400)throw new IOException("Wrong model output shape.");
-                for(float score:a[0])if(!Float.isFinite(score)||score<0||score>1)throw new IOException("Invalid score from model.");
-                return a[0];
+                if(a.length!=1)throw new IOException("Wrong model output batch size: "+a.length);
+                return bounds.accept(a[0]);
             }
         }
         public void close()throws OrtException{try{sess.close();}finally{opt.close();}}
@@ -113,7 +113,7 @@ final class GenreEngine {
         VerifiedFiles.verify(VerifiedFiles.model(dir),true);
         long t1=System.nanoTime();AudioProbe.Selection sel=source.select(stop,n->progress.accept("Reading analysis window "+n+"…"));
         long t2=System.nanoTime();
-        StringBuilder r=new StringBuilder("MASTER ROOM GENRE RESEARCH 0.8.0\nADVISORY ONLY — NOT A MASTERING ENGINE\n\n");
+        StringBuilder r=new StringBuilder("MASTER ROOM GENRE RESEARCH 0.8.1\nADVISORY ONLY — NOT A MASTERING ENGINE\n\n");
         r.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" | Android ").append(Build.VERSION.RELEASE).append(" | SDK ").append(Build.VERSION.SDK_INT).append(" | ").append(Arrays.toString(Build.SUPPORTED_ABIS)).append('\n');
         r.append("Recording: ").append(name).append('\n');
         r.append(String.format(Locale.ROOT,"WAV: %.2f s | %d Hz | %d ch | %d-bit PCM\n",source.frames/(double)source.rate,source.rate,source.channels,source.bits));
@@ -133,8 +133,12 @@ final class GenreEngine {
                 for(AudioProbe.Window w:sel.active){
                     AudioProbe.check(stop);progress.accept("Analysing section "+(scores.size()+1)+" of "+sel.active.size()+"…");
                     start=System.nanoTime();float[] feat=mel.patch(w.audio);featureNs+=System.nanoTime()-start;
-                    start=System.nanoTime();float[] score=model.infer(feat);inferNs+=System.nanoTime()-start;AudioProbe.check(stop);scores.add(score);
+                    start=System.nanoTime();float[] score;
+                    try{score=model.infer(feat);}
+                    catch(IOException ex){throw new IOException(String.format(Locale.ROOT,"Section %d at %.2f s: %s",scores.size()+1,w.seconds(),ex.getMessage()),ex);}
+                    inferNs+=System.nanoTime()-start;AudioProbe.check(stop);scores.add(score);
                 }
+                r.append("\nScore validation: ").append(model.bounds.report()).append('\n');
             }
             Summary s=new Summary(scores,classes);
             r.append("\nProfile candidates (unvalidated)\n");
