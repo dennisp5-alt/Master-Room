@@ -29,11 +29,42 @@ jobs:
           sha256sum model.onnx model.json
       - name: Validate feature and CPU inference parity on synthetic inputs
         run: python research/offline-genre/model_smoke.py "$RUNNER_TEMP/genre-model/model.onnx" "$RUNNER_TEMP/genre-model/model.json" "$RUNNER_TEMP/genre-model/result.json"
+      - name: Validate desktop Java binding and Android AAR availability
+        run: |
+          cd "$RUNNER_TEMP/genre-model"
+          base=https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime
+          curl --fail --location --max-time 60 -o ort.jar "$base/onnxruntime/1.22.0/onnxruntime-1.22.0.jar"
+          curl --fail --location --max-time 60 -o ort.aar "$base/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar"
+          javac -cp ort.jar -d . "$GITHUB_WORKSPACE/research/offline-genre/MelFrontEnd.java" "$GITHUB_WORKSPACE/research/offline-genre/OrtJavaSmoke.java"
+          java -cp .:ort.jar OrtJavaSmoke model.onnx synthetic.f32 java_activations.f32 > java_timing.json
+          python - <<'PY'
+          import json,zipfile,os,hashlib,numpy as np
+          py=np.fromfile('reference_activations.f32','<f4')
+          java=np.fromfile('java_activations.f32','<f4')
+          assert py.shape==java.shape
+          err=float(np.max(abs(py-java)))
+          with zipfile.ZipFile('ort.aar') as a:
+              arm=[i for i in a.infolist() if i.filename.startswith('jni/arm64-v8a/') and i.filename.endswith('.so')]
+              names=[i.filename for i in arm]
+              assert any(x.endswith('/libonnxruntime.so') for x in names)
+              assert any(x.endswith('/libonnxruntime4j_jni.so') for x in names)
+              report={'scope':'Desktop Java synthetic inference; Android package inventory only',
+                      'java_runtime_version':'1.22.0','python_runtime_version':'1.22.1',
+                      'prediction_max_abs':err,'prediction_gate':bool(err<=1e-4),
+                      'timing':json.load(open('java_timing.json')),
+                      'aar_bytes':os.path.getsize('ort.aar'),'aar_sha256':hashlib.sha256(open('ort.aar','rb').read()).hexdigest(),
+                      'arm64_compressed_bytes':sum(i.compress_size for i in arm),'arm64_uncompressed_bytes':sum(i.file_size for i in arm),'arm64_libraries':names}
+          print(json.dumps(report,indent=2))
+          open('java_android_inventory.json','w').write(json.dumps(report,indent=2))
+          assert report['prediction_gate']
+          PY
       - name: Store numerical results only
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: Offline-genre-synthetic-report
-          path: ${{ runner.temp }}/genre-model/result.json
+          path: |
+            ${{ runner.temp }}/genre-model/result.json
+            ${{ runner.temp }}/genre-model/java_android_inventory.json
           if-no-files-found: warn
           retention-days: 7
