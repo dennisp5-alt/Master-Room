@@ -8,11 +8,11 @@ android {
     buildToolsVersion '34.0.0'
 
     defaultConfig {
-        applicationId 'com.dennis.masterroom.trial'
+        applicationId 'com.dennis.masterroom.genretrial'
         minSdk 29
         targetSdk 34
-        versionCode 32
-        versionName '0.9.4-faster-save-trial'
+        versionCode 33
+        versionName '0.9.4-genre-shortcuts-trial'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

@@ -1,0 +1,123 @@
+name: Master Room separate genre trial
+on:
+  push:
+    branches: ['trial/android-genre-shortcuts-0.4']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-regression:
+    if: github.ref == 'refs/heads/trial/android-genre-shortcuts-0.4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, restoration, formats]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile original engine and test harness
+        run: |
+          mkdir -p build/host
+          javac -encoding UTF-8 -d build/host $(find app/src/main/java/com/dennis/masterroom/engine app/src/main/java/de -name '*.java') tools/check/com/dennis/masterroom/engine/*.java app/src/main/java/com/dennis/masterroom/ui/GenreShortcuts.java tools/check/GenreShortcutChecks.java
+      - name: Run selected host regression suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          case "$SUITE" in
+            core) checks="EngineChecks V091Checks SpeedChecks" ;;
+            restoration) checks="RestorationChecks NoiseChecks ResonanceChecks ForensicsChecks" ;;
+            formats) checks="FlacChecks WorkFileChecks ReportChecks GenreBlendChecks GenreShortcutChecks" ;;
+            *) exit 1 ;;
+          esac
+          for cls in $checks; do
+            java -Xmx3g -cp build/host "com.dennis.masterroom.engine.$cls" | tee "$cls.log"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: genre-trial-host-${{ matrix.suite }}-logs
+          path: '*Checks.log'
+          if-no-files-found: ignore
+          retention-days: 14
+  android-trial:
+    if: github.ref == 'refs/heads/trial/android-genre-shortcuts-0.4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fetch fonts
+        run: bash tools/fetch_fonts.sh
+      - name: Assemble isolated Android trial and lint
+        run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest lintDebug
+      - name: Confirm distinct install identity and APK signature
+        run: |
+          set -euo pipefail
+          mkdir -p trial
+          cp app/build/outputs/apk/debug/app-debug.apk trial/MasterRoom-0.9.4-GenreTrial.apk
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging trial/MasterRoom-0.9.4-GenreTrial.apk > trial/apk-info.txt
+          grep -F "package: name='com.dennis.masterroom.genretrial' versionCode='33' versionName='0.9.4-genre-shortcuts-trial'" trial/apk-info.txt
+          grep -F "application-label:'Master Room Genre Trial'" trial/apk-info.txt
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs trial/MasterRoom-0.9.4-GenreTrial.apk > trial/signature.txt
+          (cd trial && sha256sum MasterRoom-0.9.4-GenreTrial.apk > SHA256SUMS.txt)
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Trial package UI, media, export and stability checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-boot-anim -no-snapshot
+          script: bash tools/check-genre-shortcuts-ui.sh
+      - name: Save emulator logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: genre-trial-android-logs
+          path: genre-shortcut-ui-results/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: genre-trial-candidate-awaiting-host-gate
+          path: trial/
+          retention-days: 1
+          if-no-files-found: error
+  checked-trial:
+    needs: [host-regression, android-trial]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: genre-trial-candidate-awaiting-host-gate
+          path: trial
+      - name: Verify packaged APK checksum
+        run: cd trial && sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MasterRoom-0.9.4-GenreTrial-checked-APK
+          path: trial/
+          retention-days: 14
+          if-no-files-found: error

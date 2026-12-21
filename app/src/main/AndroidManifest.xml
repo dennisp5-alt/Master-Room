@@ -8,7 +8,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
-        android:label="Master Room (trial)"
+        android:label="Master Room Genre Trial"
         android:largeHeap="true"
         android:theme="@style/AppTheme">
         <activity
