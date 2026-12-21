@@ -74,7 +74,7 @@ jobs:
       - name: Upload validated trial APK only
         uses: actions/upload-artifact@v4
         with:
-          name: MasterRoom-Genre-Research-0.8.0-Trial1
+          name: MasterRoom-Genre-Research-0.8.1-Trial2
           path: research/genre-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
@@ -88,3 +88,18 @@ jobs:
             ${{ runner.temp }}/genre-model/result.json
           if-no-files-found: warn
           retention-days: 7
+
+  native-arm64-score-sweep:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test native ARM64 sigmoid endpoint approximation
+        run: |
+          python -m pip install 'numpy==1.26.4' 'onnx==1.18.0' 'onnxruntime==1.22.0'
+          python research/genre-android/score_bounds_probe.py
