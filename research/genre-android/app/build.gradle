@@ -18,5 +18,7 @@ android {
 dependencies {
     implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
     androidTestImplementation 'androidx.test:runner:1.5.2'
+    // Test runner FileTestStorage uses Kotlin classes at runtime.
+    androidTestImplementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
     androidTestImplementation 'junit:junit:4.13.2'
 }
