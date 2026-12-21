@@ -1,0 +1,39 @@
+name: Offline genre model research smoke
+on:
+  push:
+    branches: [research/offline-genre-model-smoke]
+    paths:
+      - 'research/offline-genre/**'
+      - '.github/workflows/offline-genre-smoke.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic-cpu-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install isolated research references
+        run: python -m pip install 'numpy==1.26.4' 'scipy==1.13.1' 'essentia==2.1b6.dev1389' 'onnxruntime==1.22.1'
+      - name: Fetch public non-commercial reference model for this smoke only
+        run: |
+          mkdir -p "$RUNNER_TEMP/genre-model"
+          cd "$RUNNER_TEMP/genre-model"
+          curl --fail --location --retry 1 --max-time 100 -o model.onnx https://essentia.upf.edu/models/music-style-classification/discogs-effnet/discogs-effnet-bsdynamic-1.onnx
+          curl --fail --location --retry 1 --max-time 40 -o model.json https://essentia.upf.edu/models/music-style-classification/discogs-effnet/discogs-effnet-bsdynamic-1.json
+          sha256sum model.onnx model.json
+      - name: Validate feature and CPU inference parity on synthetic inputs
+        run: python research/offline-genre/model_smoke.py "$RUNNER_TEMP/genre-model/model.onnx" "$RUNNER_TEMP/genre-model/model.json" "$RUNNER_TEMP/genre-model/result.json"
+      - name: Store numerical results only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Offline-genre-synthetic-report
+          path: ${{ runner.temp }}/genre-model/result.json
+          if-no-files-found: warn
+          retention-days: 7
