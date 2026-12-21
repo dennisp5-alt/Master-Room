@@ -1,0 +1,22 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.dennis.masterroom.genretrial'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'com.dennis.masterroom.genretrial'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '0.8.0-research1'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    signingConfigs { trial { storeFile rootProject.file('../../signing/masterroom-test.jks'); storePassword 'masterroomtest'; keyAlias 'masterroom'; keyPassword 'masterroomtest' } }
+    buildTypes { debug { minifyEnabled false; signingConfig signingConfigs.trial } }
+}
+dependencies {
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.22.0'
+    androidTestImplementation 'androidx.test:runner:1.5.2'
+    androidTestImplementation 'junit:junit:4.13.2'
+}
