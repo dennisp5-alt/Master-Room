@@ -74,6 +74,7 @@ public class GenreTrialTest {
                         String report=GenreEngine.run(p,d,"synthetic.wav","country",()->false,x->{});
                         assertTrue(report.contains("Source unchanged: PASS"));
                         assertTrue(report.contains("not used by model"));
+                        assertTrue(report.contains("Score validation: Raw sigmoid range"));
                     }else{
                         String report=GenreEngine.run(p,d,"synthetic.wav","",()->false,x->{});
                         assertTrue(report.contains("ABSTAIN"));assertTrue(report.contains("Source unchanged: PASS"));
@@ -82,6 +83,33 @@ public class GenreTrialTest {
                 }
             }
         }finally{clean(d);}
+    }
+    @Test public void scoreRoundoffAndHardRejection()throws Exception{
+        ScoreBounds.Audit a=new ScoreBounds.Audit();
+        float[] valid=new float[400];
+        for(int i=0;i<400;i++)valid[i]=i/399f;
+        assertSame(valid,a.accept(valid));
+        float[] edge=valid.clone();
+        edge[0]=-Math.ulp(1f);edge[399]=Math.nextUp(1f);
+        int bits0=Float.floatToRawIntBits(edge[0]),bits399=Float.floatToRawIntBits(edge[399]);
+        float[] repaired=a.accept(edge);
+        assertNotSame(edge,repaired);
+        assertEquals(0f,repaired[0],0f);assertEquals(1f,repaired[399],0f);
+        assertEquals(bits0,Float.floatToRawIntBits(edge[0]));
+        assertEquals(bits399,Float.floatToRawIntBits(edge[399]));
+        for(int i=1;i<399;i++)assertEquals(Float.floatToRawIntBits(edge[i]),Float.floatToRawIntBits(repaired[i]));
+        assertEquals(2,a.rows);assertEquals(2,a.adjusted);
+        assertEquals(1,a.belowZero);assertEquals(1,a.aboveOne);
+        assertTrue(a.report().contains("2/800"));
+        for(float invalid:new float[]{Float.NaN,Float.POSITIVE_INFINITY,Float.NEGATIVE_INFINITY,-0.00001f,1.00001f,-0.1f,1.1f}){
+            float[] bad=valid.clone();bad[0]=-Math.ulp(1f);bad[123]=invalid;
+            try{a.accept(bad);fail("Invalid score accepted "+invalid);}
+            catch(IOException e){assertTrue(e.getMessage().contains("class index 123"));assertTrue(e.getMessage().contains("bits 0x"));}
+            assertEquals(2,a.rows);assertEquals(2,a.adjusted);
+            assertEquals(-Math.ulp(1f),bad[0],0f);
+        }
+        try{a.accept(new float[399]);fail("Invalid length accepted");}catch(IOException expected){}
+        try{a.accept(null);fail("Null row accepted");}catch(IOException expected){}
     }
     @Test public void appLaunchAndNoNetworkPermission()throws Exception{
         Context c=ctx();assertEquals("com.dennis.masterroom.genretrial",c.getPackageName());
