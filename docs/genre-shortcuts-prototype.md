@@ -14,7 +14,7 @@ Purpose: easier access to previously available manual blends, not new mastering 
 The normal genre chooser gains Era & Genre Shortcuts. The list displays exact blend components and percentages and says these are starting blends. The ordinary editable blend is retained, with the primary genre and saved preference handled by setGenres as before. A changed weight or component loses its shortcut name; an exact match of order and weights regains it. Reference records retain precedence. No engine file, export, restoration, oversampling, loudness target, protection policy, or Windows code is changed.
 
 ## Host verification 21 Dec 2026
-729 assertions passed on Java 21: exact manual selection, serialization/reload, edited/primary-change labels, standard and commercial targets and source-adapted EQ, 48 ordinary genre identities and exact stereo float PCM on six paired Clean renders plus paired New Wave Warm, Punch and Preserve renders (18 full 8-second synthetic renders). Source unchanged. Original engine blobs matched the baseline. The local test-only codec linkage explicitly fails codec calls because Jump3r was unavailable; the checks establish PCM parity, not codec safety or Android behaviour. Existing genre blend suite separately rerun.
+729 assertions passed on Java 21: exact manual selection, serialization/reload, edited/primary-change labels, standard and commercial targets and source-adapted EQ, 48 ordinary genre identities and exact stereo float PCM on six paired Clean renders plus paired New Wave Warm, Punch and Preserve renders (18 full 8-second synthetic renders). Source unchanged. Original engine blobs matched the baseline. The local test-only codec linkage explicitly fails codec calls because Jump3r was unavailable; the checks establish PCM parity, not codec safety or Android behaviour. Existing genre blend suite separately rerun: all 48 checks passed.
 Java 8 syntax parse passed; the shortcut helper compiled with --release 8. Android app was not built or exercised in this environment.
 
 ## Run the new host test on a full repository checkout
@@ -26,6 +26,9 @@ javac -encoding UTF-8 -cp build/host -d build/host \
   tools/check/GenreShortcutChecks.java
 java -Xmx3g -cp build/host com.dennis.masterroom.engine.GenreShortcutChecks
 ```
+
+## Isolated Android validation
+The prototype branch has a branch-only, read-permissions CI workflow limited to 35 minutes. It runs both host genre suites using the full bundled codec, Android build/lint, then the existing genre-blend UI test and a new shortcut picker UI test on API 34. It saves logs only and cannot publish or replace releases. The added Android test has been syntax-checked locally but needs emulator results. The full original build/release workflows are unchanged. CI results are pending until observed.
 
 ## Release gates
 - Build Android debug and androidTest; lint and existing engine, restoration, format, UI suites must pass.
