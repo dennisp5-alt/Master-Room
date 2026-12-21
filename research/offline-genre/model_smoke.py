@@ -16,6 +16,8 @@ def main():
     labels=json.loads(meta.read_text())["classes"]
     assert len(labels)==400 and len(set(labels))==400
     assert model.stat().st_size==18027718
+    assert sha(model)=="a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c"
+    assert sha(meta)=="1e140159496f7f932e4267b478e246bd60fbd526a7a67d3e12684a2978916420"
     rng=np.random.default_rng(7834)
     t=np.arange(PATCH_N)/16000
     fixtures={
@@ -36,8 +38,11 @@ def main():
     opts.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
     start=time.perf_counter();sess=ort.InferenceSession(str(model),sess_options=opts,providers=["CPUExecutionProvider"]);load=time.perf_counter()-start
     inp=sess.get_inputs()[0];outs=sess.get_outputs()
-    pred=next(x for x in outs if x.name=="PartitionedCall:0")
-    embed=next(x for x in outs if x.name=="PartitionedCall:1")
+    print("Actual ONNX tensor schema:",[(x.name,x.shape,x.type) for x in sess.get_inputs()+outs],flush=True)
+    p=[x for x in outs if len(x.shape)==2 and x.shape[-1]==400]
+    e=[x for x in outs if len(x.shape)==2 and x.shape[-1]==1280]
+    assert len(p)==len(e)==1
+    pred,embed=p[0],e[0]
     assert list(inp.shape[-2:])==[128,96] and pred.shape[-1]==400 and embed.shape[-1]==1280
     assert inp.type=="tensor(float)"
     baseline=sess.run([pred.name,embed.name],{inp.name:refs})
@@ -61,7 +66,7 @@ def main():
     summary={"scope":"Synthetic CPU technical smoke only; not genre accuracy or Android speed",
        "model_sha256":sha(model),"metadata_sha256":sha(meta),"model_bytes":model.stat().st_size,
        "python":platform.python_version(),"essentia":essentia.__version__,"onnxruntime":ort.__version__,
-       "input_shape":inp.shape,"output_shapes":[o.shape for o in outs],
+       "input_name":inp.name,"input_shape":inp.shape,"output_names":[o.name for o in outs],"output_shapes":[o.shape for o in outs],
        "feature_max_abs":float(diff.max()),"feature_rms":float(np.sqrt(np.mean(diff**2))),
        "feature_max_by_fixture":dict(zip(fixtures,map(float,np.max(diff,axis=(1,2))))),
        "prediction_max_abs":pred_err,"batch_max_abs":batcherr,"repeat_max_abs":repeaterr,"model_load_ms":load*1000,
