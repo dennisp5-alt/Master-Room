@@ -72,6 +72,8 @@ def main():
        "prediction_max_abs":pred_err,"batch_max_abs":batcherr,"repeat_max_abs":repeaterr,"model_load_ms":load*1000,
        "timings":timings,"source_pcm_unchanged":before==hashlib.sha256(raw.tobytes()).hexdigest(),
        "feature_gate":bool(diff.max()<=1e-3 and pred_err<=1e-3),"runtime_gate":bool(batcherr<=1e-4 and repeaterr<=1e-6)}
+    raw.astype("<f4").tofile(result.parent/"synthetic.f32")
+    baseline[0].astype("<f4").tofile(result.parent/"reference_activations.f32")
     result.write_text(json.dumps(summary,indent=2));print(json.dumps(summary,indent=2))
     if not (summary["source_pcm_unchanged"] and summary["runtime_gate"] and summary["feature_gate"]):raise SystemExit(2)
 if __name__=="__main__":main()
